@@ -14,7 +14,8 @@ roll_regres(
   do_compute = character(),
   grp = NULL,
   do_downdates = TRUE,
-  min_obs = NULL
+  min_obs = NULL,
+  weights = NULL
 )
 
 \method{coef}{roll_regres}(object, ...)
@@ -45,6 +46,10 @@ window regressions. Otherwise, an expanding window is used.}
 required in a window. Useful if there are gaps in \code{grp} or unequal
 number of observations for each \code{grp}.}
 
+\item{weights}{an optional numeric vector with one finite, nonnegative
+weight per observation. The formula interface evaluates it in \code{data},
+as in \code{\link[stats]{lm}}.}
+
 \item{object}{a fit from \code{roll_regres()} or \code{roll_regres.fit()}.}
 
 \item{...}{additional arguments. These methods ignore them.}
@@ -62,8 +67,9 @@ input rows. Slice \code{[, , i]} corresponds to coefficient row \code{i}.
 With \code{se = TRUE}, \code{vcov()} returns an \code{n * p} matrix of
 standard errors with the same dimnames as the coefficient matrix.
 \code{vcov()} requires a fit computed with \code{do_compute = "vcov"}.
-Covariance entries are \code{NA} for rows without a fit and \code{NaN} for
-fitted windows with zero residual degrees of freedom.
+Covariance entries are \code{NA} for rows without a fit or for aliased
+coefficients. With zero residual degrees of freedom, the covariance of
+estimable coefficients is undefined (\code{NaN}).
 }
 \description{
 Method for fast rolling and expanding regression models. I.e.,
@@ -84,6 +90,18 @@ E.g., \code{grp} could be an integer vector with the week number. The
 \code{width} argument is relative to the \code{grp} argument if the
 \code{grp} argument is not \code{NULL}. The indices of \code{grp} should
 match with the other data objects.
+
+With \code{weights}, each fit minimizes the weighted sum of squared residuals.
+A row with zero weight keeps its position in the window and counts toward
+\code{min_obs}. The fit and residual degrees of freedom use only rows with
+positive weights. Weighted \eqn{R^2} follows \code{summary.lm()} for models
+with or without an intercept. Forecasts use the original predictor values.
+
+The formula interface builds the design matrix from all rows. Each window
+uses the same factor contrasts and other formula transformations.
+Weighted formula fits subtract formula offsets from the response and add
+the next row's offset to its forecast. For a model with coefficients, a
+window with all weights zero has no forecast.
 
 See \code{vignette("Comparisons", package = "rollRegres")} for further
 examples.
@@ -107,9 +125,10 @@ out <- roll_regres(
  do_compute = c("sigmas", "r.squareds", "1_step_forecasts"))
 lapply(out, tail)
 
-# compute coefficient covariance and standard errors
+# compute coefficient covariance and standard errors with weights
+df$w <- seq_len(length.out = n)
 out <- roll_regres(formula = y ~ X1 + X2, data = df, width = 45L,
-                   do_compute = "vcov")
+                   weights = w, do_compute = "vcov")
 vcov(object = out)[, , n]
 tail(x = vcov(object = out, se = TRUE))
 

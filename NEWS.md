@@ -1,3 +1,10 @@
+# Unreleased
+
+* Use `weights` in either fit interface to fit weighted least squares.
+  Weighted fits follow `stats::lm()` for coefficients, residual standard
+  deviations, R-squared, covariance, and standard errors. Forecasts use the
+  original predictor values.
+
 # rollRegres 0.1.6
 
 * Use `do_compute = "vcov"` to compute coefficient covariance matrices for

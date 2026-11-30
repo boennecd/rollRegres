@@ -11,7 +11,8 @@ roll_regres.fit(
   do_compute = character(),
   grp = NULL,
   do_downdates = TRUE,
-  min_obs = NULL
+  min_obs = NULL,
+  weights = NULL
 )
 }
 \arguments{
@@ -34,6 +35,10 @@ window regressions. Otherwise, an expanding window is used.}
 \item{min_obs}{positive integer with minimum number of observation that are
 required in a window. Useful if there are gaps in \code{grp} or unequal
 number of observations for each \code{grp}.}
+
+\item{weights}{an optional numeric vector with one finite, nonnegative
+weight per observation. The formula interface evaluates it in \code{data},
+as in \code{\link[stats]{lm}}.}
 }
 \value{
 Same as \code{\link{roll_regres}}.
@@ -46,10 +51,15 @@ The fitter uses the LINPACK routine \code{dqrdc} to compute an unpivoted
 Householder QR decomposition of the first window. It uses \code{dqrsl}
 to apply the orthogonal transformation to the response. For subsequent
 windows, it uses \code{dchud} to add rows and \code{dchdd} to remove rows.
-The fitter assumes that the design matrix has full column rank in each window.
-It raises an error if a fitted window has fewer rows than coefficients.
-With equal counts, the residual standard deviation and coefficient
-covariance matrix are undefined (\code{NaN}).
+For unweighted fits, the fitter requires full column rank and at least as
+many rows as coefficients in each fitted window.
+For weighted fits, the fitter uses \code{\link[stats]{lm.wfit}} when the
+weighted design may lack full column rank or the fit has no residual
+degrees of freedom. It also uses a fresh fit for models with an intercept
+and a nearly constant response.
+It uses the intercept information from \code{\link[stats]{model.matrix}}.
+For a plain matrix, the fitter detects an intercept when its first column
+contains only ones.
 }
 \examples{
 # simulate data

@@ -1,0 +1,222 @@
+expect_weighted_window <- function(fit, row, reference) {
+  info <- suppressWarnings(expr = summary(object = reference))
+  se <- coef(object = reference)
+  se[!is.na(x = se)] <- info$coefficients[, "Std. Error"]
+
+  expect_equal(object = coef(object = fit)[row, ], expected = coef(object = reference),
+               tolerance = 1e-11)
+  expect_equal(object = vcov(object = fit)[, , row], expected = vcov(object = reference),
+               tolerance = 1e-11)
+  expect_equal(object = vcov(object = fit, se = TRUE)[row, ], expected = se,
+               tolerance = 1e-11)
+  expect_equal(object = unname(obj = fit$sigmas[row])^2, expected = info$sigma^2,
+               tolerance = 1e-11)
+  expect_equal(object = unname(obj = fit$r.squareds[row]), expected = info$r.squared,
+               tolerance = 1e-11)
+}
+
+test_that(desc = "weighted rolling and expanding fits match lm", code = {
+  i <- seq_len(length.out = 15L)
+  dat <- data.frame(x = 2 + sin(x = i), z = i / 10, y = 2 + i + cos(x = i),
+                    w = rep(x = c(2, 0, 0.25, 4, 1), length.out = length(x = i)))
+  width <- 8L
+  outputs <- c("sigmas", "r.squareds", "1_step_forecasts", "vcov")
+
+  for (formula in list(y ~ x + z, y ~ 0 + x + z)) {
+    design <- model.matrix(object = formula, data = dat)
+    for (rolling in c(TRUE, FALSE)) {
+      fit <- roll_regres(formula = formula, data = dat, weights = w, width = width,
+                         do_downdates = rolling, do_compute = outputs)
+      matrix_fit <- roll_regres.fit(x = design, y = dat$y, weights = dat$w,
+                                   width = width, do_downdates = rolling,
+                                   do_compute = outputs)
+      expect_equal(object = unclass(x = fit), expected = unclass(x = matrix_fit))
+      for (end in width:nrow(x = dat)) {
+        start <- if (rolling) end - width + 1L else 1L
+        reference <- lm(formula = formula, data = dat[start:end, ], weights = w)
+        expect_weighted_window(fit = fit, row = end, reference = reference)
+        if (end < nrow(x = dat)) {
+          expected <- predict(object = reference, newdata = dat[end + 1L, , drop = FALSE])
+          expect_equal(object = fit$one_step_forecasts[end + 1L], expected = expected,
+                       tolerance = 1e-11)
+        }
+      }
+    }
+  }
+})
+
+test_that(desc = "weighted grouped fits follow windows across gaps", code = {
+  grp <- rep(x = c(1L, 2L, 3L, 5L, 6L, 7L), each = 3L)
+  i <- seq_along(along.with = grp)
+  dat <- data.frame(x = 2 + sin(x = i), y = i + cos(x = i),
+                    w = rep(x = c(1, 0, 3), times = 6L))
+  fit <- roll_regres(formula = y ~ x, data = dat, weights = w, width = 2L,
+                     grp = grp, min_obs = 6L,
+                     do_compute = c("sigmas", "r.squareds", "vcov", "1_step_forecasts"))
+
+  for (g in c(1L, 5L))
+    expect_true(object = all(is.na(x = coef(object = fit)[grp == g, ])))
+  for (g in c(2L, 3L, 6L, 7L)) {
+    reference <- lm(formula = y ~ x, data = dat[grp %in% c(g - 1L, g), ], weights = w)
+    rows <- which(x = grp == g)
+    for (row in rows)
+      expect_weighted_window(fit = fit, row = row, reference = reference)
+    if (g < max(grp)) {
+      next_rows <- grp == min(grp[grp > g])
+      expected <- predict(object = reference, newdata = dat[next_rows, ])
+      expect_equal(object = fit$one_step_forecasts[next_rows], expected = expected,
+                   tolerance = 1e-11)
+    }
+  }
+})
+
+test_that(desc = "weighted formula fits include offsets", code = {
+  dat <- data.frame(y = c(1, 3, 7, 5, 4, 8), x = c(0, 1, 2, 4, 3, 5),
+                    off = c(2, 1, 3, 5, 4, 6), w = seq_len(length.out = 6L))
+  formula <- y ~ x + offset(off)
+  fit <- roll_regres(formula = formula, data = dat, weights = w, width = 4L,
+                     do_compute = c("sigmas", "r.squareds", "vcov", "1_step_forecasts"))
+  for (end in 4:6) {
+    reference <- lm(formula = formula, data = dat[(end - 3L):end, ], weights = w)
+    expect_weighted_window(fit = fit, row = end, reference = reference)
+    if (end < 6L) {
+      expected <- predict(object = reference, newdata = dat[end + 1L, , drop = FALSE])
+      expect_equal(object = fit$one_step_forecasts[end + 1L], expected = expected,
+                   tolerance = 1e-11)
+    }
+  }
+})
+
+test_that(desc = "weighted formula fits keep the factor contrasts across windows", code = {
+  dat <- data.frame(x = factor(x = c("a", "a", "b", "b", "c", "c", "b", "c")),
+                    y = c(1, 3, 7, 5, 4, 8, 2, 7), w = seq_len(length.out = 8L))
+  fit <- roll_regres(formula = y ~ x, data = dat, weights = w, width = 6L,
+                     do_compute = c("sigmas", "r.squareds", "vcov"))
+  design <- model.matrix(object = ~ x, data = dat)
+  reference_data <- data.frame(y = dat$y, w = dat$w, design[, -1L])
+  reference <- lm(formula = y ~ xb + xc, data = reference_data[3:8, ], weights = w)
+  expect_weighted_window(fit = fit, row = 8L, reference = reference)
+})
+
+test_that(desc = "weighted fits handle rank changes and zero residual degrees of freedom", code = {
+  dat <- data.frame(x = c(0, 0, 0, 1, 4, 4, 2, 3, 5, 6, 8),
+                    y = c(3, 4, 2, 8, 1, 5, 6, 3, 4, 2, 8),
+                    w = c(1, 1, 1, 0, 0, 0, 2, 3, 1, 0, 5))
+  width <- 4L
+  fit <- roll_regres(formula = y ~ x, data = dat, weights = w, width = width,
+                     do_compute = c("sigmas", "r.squareds", "vcov", "1_step_forecasts"))
+  for (end in width:nrow(x = dat)) {
+    reference <- lm(formula = y ~ x, data = dat[(end - width + 1L):end, ], weights = w)
+    expect_weighted_window(fit = fit, row = end, reference = reference)
+    if (end < nrow(x = dat)) {
+      expected <- suppressWarnings(expr = predict(object = reference,
+                                                  newdata = dat[end + 1L, , drop = FALSE]))
+      expect_equal(object = unname(obj = fit$one_step_forecasts[end + 1L]),
+                   expected = as.vector(x = expected),
+                   tolerance = 1e-11)
+    }
+  }
+})
+
+test_that(desc = "intercept-only fits accept integer weights in a plain matrix", code = {
+  dat <- data.frame(y = c(2, 5, 1, 4), w = c(1L, 0L, 3L, 2L))
+  x <- matrix(data = 1, nrow = 4L, ncol = 1L)
+  fit <- roll_regres.fit(x = x, y = dat$y, weights = dat$w, width = 3L,
+                         do_compute = c("sigmas", "r.squareds", "vcov"))
+  reference <- lm(formula = y ~ 1, data = dat[2:4, ], weights = w)
+  expect_equal(object = coef(object = fit)[4L, 1L],
+               expected = unname(obj = coef(object = reference)), tolerance = 1e-12)
+  expect_equal(object = fit$sigmas[4L], expected = sigma(object = reference),
+               tolerance = 1e-12)
+  expect_equal(object = fit$r.squareds[4L], expected = summary(object = reference)$r.squared)
+  expect_equal(object = vcov(object = fit)[1L, 1L, 4L],
+               expected = vcov(object = reference)[1L, 1L], tolerance = 1e-12)
+})
+
+test_that(desc = "windows with all zero weights have lm's rank-zero results", code = {
+  dat <- data.frame(x = seq_len(length.out = 9L), y = c(4, 3, 5, 8, 2, 7, 9, 6, 2),
+                    w = c(1, 0, 0, 0, 0, 0, 2, 3, 4))
+  fit <- roll_regres(formula = y ~ x, data = dat, weights = w, width = 4L,
+                     do_compute = c("sigmas", "r.squareds", "vcov", "1_step_forecasts"))
+  reference <- lm(formula = y ~ x, data = dat[2:5, ], weights = w)
+  expect_equal(object = unname(obj = coef(object = fit)[5L, ]),
+               expected = unname(obj = coef(object = reference)))
+  expect_equal(object = unname(obj = fit$sigmas[5L]), expected = sigma(object = reference))
+  expect_equal(object = unname(obj = fit$r.squareds[5L]),
+               expected = summary(object = reference)$r.squared)
+  expect_equal(object = unname(obj = vcov(object = fit)[, , 5L]),
+               expected = unname(obj = vcov(object = reference)))
+  expect_true(object = all(is.na(x = fit$one_step_forecasts[6:7])))
+  reference <- lm(formula = y ~ x, data = dat[6:9, ], weights = w)
+  expect_weighted_window(fit = fit, row = 9L, reference = reference)
+})
+
+test_that(desc = "an all-zero-weight window supplies no forecast across a gap", code = {
+  grp <- rep(x = c(1L, 2L, 3L, 5L, 6L), each = 3L)
+  i <- seq_along(along.with = grp)
+  dat <- data.frame(x = i, y = cos(x = i), w = as.numeric(x = !grp %in% c(2L, 3L)))
+  fit <- roll_regres(formula = y ~ x, data = dat, weights = w, width = 2L,
+                     grp = grp, min_obs = 6L, do_compute = "1_step_forecasts")
+  expect_true(object = all(is.na(x = fit$one_step_forecasts[grp == 5L])))
+  expect_true(object = all(is.finite(x = fit$one_step_forecasts[grp == 3L])))
+})
+
+test_that(desc = "weights must be finite nonnegative numbers for every row", code = {
+  x <- matrix(data = 1, nrow = 4L, ncol = 1L)
+  y <- c(1, 3, 2, 4)
+  for (w in list(c(1, 1, 1), c(1, 1, 1, -1), c(1, 1, 1, NA),
+                 c(1, 1, 1, Inf), rep(x = "1", times = 4L))) {
+    expect_error(object = roll_regres.fit(x = x, y = y, width = 3L, weights = w),
+                 regexp = "weights")
+  }
+})
+
+test_that(desc = "weighted rolling fits recover after a high-leverage row leaves", code = {
+  i <- seq_len(length.out = 14L)
+  dat <- data.frame(x = sin(x = i), z = cos(x = i), y = i + cos(x = 2 * i),
+                    w = c(1e12, rep(x = 1, times = 13L)))
+  width <- 8L
+  fit <- roll_regres(formula = y ~ x + z, data = dat, weights = w, width = width,
+                     do_compute = c("sigmas", "r.squareds", "vcov"))
+  for (end in (width + 1L):nrow(x = dat)) {
+    reference <- lm(formula = y ~ x + z, data = dat[(end - width + 1L):end, ],
+                    weights = w)
+    expect_weighted_window(fit = fit, row = end, reference = reference)
+  }
+})
+
+test_that(desc = "weighted R-squared follows lm for a constant response", code = {
+  i <- seq_len(length.out = 10L)
+  dat <- data.frame(x = sin(x = i), y = 5, w = i^2 / 3)
+  width <- 4L
+  for (rolling in c(TRUE, FALSE)) {
+    fit <- roll_regres(formula = y ~ x, data = dat, weights = w, width = width,
+                       do_downdates = rolling, do_compute = "r.squareds")
+    for (end in width:nrow(x = dat)) {
+      start <- if (rolling) end - width + 1L else 1L
+      reference <- lm(formula = y ~ x, data = dat[start:end, ], weights = w)
+      info <- suppressWarnings(expr = summary(object = reference))
+      expect_equal(object = unname(obj = fit$r.squareds[end]), expected = info$r.squared)
+    }
+  }
+})
+
+test_that(desc = "residual variance for a nearly constant response is independent of R-squared", code = {
+  i <- seq_len(length.out = 15L)
+  dat <- data.frame(x = sin(x = i), y = 1e12 + 0.001 * cos(x = 2 * i), w = i^2 / 3)
+  fit <- roll_regres(formula = y ~ x, data = dat, weights = w, width = 7L,
+                     do_compute = c("sigmas", "vcov"))
+  fit_r_squared <- roll_regres(formula = y ~ x, data = dat, weights = w, width = 7L,
+                               do_compute = c("sigmas", "vcov", "r.squareds"))
+  expect_identical(object = coef(object = fit), expected = coef(object = fit_r_squared))
+  expect_identical(object = fit$sigmas, expected = fit_r_squared$sigmas)
+  expect_identical(object = vcov(object = fit), expected = vcov(object = fit_r_squared))
+  reference <- lm(formula = y ~ x, data = dat[7:13, ], weights = w)
+  expect_weighted_window(fit = fit_r_squared, row = 13L, reference = reference)
+
+  intercept_fit <- roll_regres(formula = y ~ 1, data = dat, weights = w, width = 7L,
+                               do_compute = "sigmas")
+  reference <- lm(formula = y ~ 1, data = dat[7:13, ], weights = w)
+  expect_equal(object = unname(obj = intercept_fit$sigmas[13L]),
+               expected = sigma(object = reference), tolerance = 1e-11)
+})

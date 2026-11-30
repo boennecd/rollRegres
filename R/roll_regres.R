@@ -18,6 +18,9 @@
 #' @param min_obs positive integer with minimum number of observation that are
 #' required in a window. Useful if there are gaps in \code{grp} or unequal
 #' number of observations for each \code{grp}.
+#' @param weights an optional numeric vector with one finite, nonnegative
+#' weight per observation. The formula interface evaluates it in \code{data},
+#' as in \code{\link[stats]{lm}}.
 #'
 #' @details
 #' \code{do_compute} can include any of the following values.
@@ -34,6 +37,18 @@
 #' \code{grp} argument is not \code{NULL}. The indices of \code{grp} should
 #' match with the other data objects.
 #'
+#' With \code{weights}, each fit minimizes the weighted sum of squared residuals.
+#' A row with zero weight keeps its position in the window and counts toward
+#' \code{min_obs}. The fit and residual degrees of freedom use only rows with
+#' positive weights. Weighted \eqn{R^2} follows \code{summary.lm()} for models
+#' with or without an intercept. Forecasts use the original predictor values.
+#'
+#' The formula interface builds the design matrix from all rows. Each window
+#' uses the same factor contrasts and other formula transformations.
+#' Weighted formula fits subtract formula offsets from the response and add
+#' the next row's offset to its forecast. For a model with coefficients, a
+#' window with all weights zero has no forecast.
+#'
 #' See \code{vignette("Comparisons", package = "rollRegres")} for further
 #' examples.
 #'
@@ -48,8 +63,9 @@
 #' With \code{se = TRUE}, \code{vcov()} returns an \code{n * p} matrix of
 #' standard errors with the same dimnames as the coefficient matrix.
 #' \code{vcov()} requires a fit computed with \code{do_compute = "vcov"}.
-#' Covariance entries are \code{NA} for rows without a fit and \code{NaN} for
-#' fitted windows with zero residual degrees of freedom.
+#' Covariance entries are \code{NA} for rows without a fit or for aliased
+#' coefficients. With zero residual degrees of freedom, the covariance of
+#' estimable coefficients is undefined (\code{NaN}).
 #'
 #' @seealso \code{\link{roll_regres.fit}} for method that avoids the call to
 #' e.g., \code{\link[stats]{model.frame}}.
@@ -75,21 +91,22 @@
 #'  do_compute = c("sigmas", "r.squareds", "1_step_forecasts"))
 #' lapply(out, tail)
 #'
-#' # compute coefficient covariance and standard errors
+#' # compute coefficient covariance and standard errors with weights
+#' df$w <- seq_len(length.out = n)
 #' out <- roll_regres(formula = y ~ X1 + X2, data = df, width = 45L,
-#'                    do_compute = "vcov")
+#'                    weights = w, do_compute = "vcov")
 #' vcov(object = out)[, , n]
 #' tail(x = vcov(object = out, se = TRUE))
 #'
-#' @importFrom stats model.frame na.fail
+#' @importFrom stats model.frame model.offset model.weights na.fail
 #' @export
 roll_regres <- function(
   formula, data, width, contrasts = NULL, do_compute = character(),
-  grp = NULL, do_downdates = TRUE, min_obs = NULL){
+  grp = NULL, do_downdates = TRUE, min_obs = NULL, weights = NULL){
   # get model matrix and response
-  cl <- match.call()
   mf <- match.call(expand.dots = FALSE)
-  m <- match(c("formula", "data"), names(mf), 0L)
+  m <- match(x = c("formula", "data", "weights"), table = names(x = mf),
+             nomatch = 0L)
   mf <- mf[c(1L, m)]
   mf$drop.unused.levels <- TRUE
   mf$na.action <- quote(na.fail)
@@ -98,11 +115,17 @@ roll_regres <- function(
   tt <- terms(mf)
   x <- model.matrix(tt, mf, contrasts = contrasts)
   y <- model.response(mf)
+  w <- model.weights(x = mf)
+  offset <- if(!is.null(w)) model.offset(x = mf)
+  if(!is.null(offset))
+    y <- y - offset
 
   # find results
   out <- roll_regres.fit(
     x = x, y = y, width = width, do_compute = do_compute, grp = grp,
-    do_downdates = do_downdates, min_obs = min_obs)
+    do_downdates = do_downdates, min_obs = min_obs, weights = w)
+  if(!is.null(offset) && !is.null(out$one_step_forecasts))
+    out$one_step_forecasts <- out$one_step_forecasts + offset
 
   # add contrasts as an attribuate
   attr(out, "terms") <- attr(x, "contrasts")
@@ -121,10 +144,15 @@ roll_regres <- function(
 #' Householder QR decomposition of the first window. It uses \code{dqrsl}
 #' to apply the orthogonal transformation to the response. For subsequent
 #' windows, it uses \code{dchud} to add rows and \code{dchdd} to remove rows.
-#' The fitter assumes that the design matrix has full column rank in each window.
-#' It raises an error if a fitted window has fewer rows than coefficients.
-#' With equal counts, the residual standard deviation and coefficient
-#' covariance matrix are undefined (\code{NaN}).
+#' For unweighted fits, the fitter requires full column rank and at least as
+#' many rows as coefficients in each fitted window.
+#' For weighted fits, the fitter uses \code{\link[stats]{lm.wfit}} when the
+#' weighted design may lack full column rank or the fit has no residual
+#' degrees of freedom. It also uses a fresh fit for models with an intercept
+#' and a nearly constant response.
+#' It uses the intercept information from \code{\link[stats]{model.matrix}}.
+#' For a plain matrix, the fitter detects an intercept when its first column
+#' contains only ones.
 #'
 #' @references
 #' Golub, G. H., & Van Loan, C. F. (2013). Matrix computations (4rd ed.).
@@ -149,18 +177,29 @@ roll_regres <- function(
 #'
 #' @importFrom checkmate assert_int assert_matrix assert_numeric
 #' @importFrom checkmate assert_character assert_integer
-#' @importFrom stats complete.cases
 #' @export
 roll_regres.fit <- function(
   x, y, width, do_compute = character(), grp = NULL, do_downdates = TRUE,
-  min_obs = NULL){
+  min_obs = NULL, weights = NULL){
   #####
   # checks
   assert_matrix(x, any.missing = FALSE)
   assert_numeric(y, finite = TRUE, any.missing = FALSE, len = nrow(x))
+  weighted <- !is.null(weights)
+  intercept <- FALSE
+  if(weighted){
+    if(!is.null(dim(x = weights)))
+      stop("Supply 'weights' as a numeric vector.", call. = FALSE)
+    assert_numeric(x = weights, lower = 0, finite = TRUE, any.missing = FALSE,
+                   len = nrow(x = x))
+    assign <- attr(x = x, which = "assign", exact = TRUE)
+    intercept <- ncol(x = x) > 0L &&
+      if(is.null(assign)) all(x[, 1L] == 1) else assign[1L] == 0L
+  }
   if(!is.null(grp))
     assert_int(width, upper = nrow(x)) else
-      assert_int(width, lower = max(1L, ncol(x = x)), upper = nrow(x))
+      assert_int(x = width, lower = if(weighted) 1L else max(1L, ncol(x = x)),
+                 upper = nrow(x = x))
   assert_character(do_compute, any.missing = FALSE)
   if(!all(do_compute %in% c("sigmas", "r.squareds", "1_step_forecasts", "vcov")))
     stop(sQuote(do_compute), " contains elements which are not implemented")
@@ -196,7 +235,8 @@ roll_regres.fit <- function(
     do_compute_sigmas   = do_compute_sigmas,
     do_compute_R_sqs    = do_compute_R_sqs,
     do_1_step_forecasts = do_1_step_forecasts,
-    do_compute_vcov     = "vcov" %in% do_compute)
+    do_compute_vcov     = "vcov" %in% do_compute,
+    weights = quote(weights), intercept = intercept)
   cl <- as.call(cl)
 
   #####
@@ -221,7 +261,7 @@ roll_regres.fit <- function(
     return(.set_names(eval(cl, environment()), dimnames(x)))
   }
 
-  if(do_1_step_forecasts)
+  if(do_1_step_forecasts && !weighted)
     warning(sQuote("1_step_forecasts"), " not implemented with large gaps in",
             " ", sQuote("grp"), ". The results do not contain all values")
 
@@ -241,14 +281,14 @@ roll_regres.fit <- function(
     cl[c("y", "x", "grp", "min_obs", "use_min_obs")] <- list(
       quote(y[idx]), quote(x[idx, , drop = FALSE]), quote(grp[idx]),
       min_obs, use_min_obs)
+    cl$weights <- quote(weights[idx])
     o <- eval(cl, environment())
 
-    # check and only keep the rows we need to insert into
+    # Keep the rows by position. A weighted fit can have aliased coefficients.
     idx_out <- has_value_start:grp_idx_stop
-    keep <- complete.cases(o$coefs)
-    stopifnot(sum(keep) >= length(idx_out),
-              all(keep[seq_len(sum(!keep))] == FALSE))
-    keep[seq_len(nrow(o$coefs) - length(idx_out))] <- FALSE
+    keep <- idx_out - grp_idx_start + 1L
+    if(weighted && do_1_step_forecasts)
+      o$one_step_forecasts[grp[idx] == grp[has_value_start]] <- NA_real_
     o$coefs <- o$coefs[keep, , drop = FALSE]
     if(!is.null(o$vcov))
       o$vcov <- o$vcov[, , keep, drop = FALSE]
@@ -291,18 +331,61 @@ roll_regres.fit <- function(
     }
   }
 
+  if(weighted && do_1_step_forecasts){
+    # The next group can be outside the chunk even when its forecast is defined.
+    ends <- which(x = c(diff(x = grp) != 0L, TRUE))
+    chunk_ends <- which(x = ends %in% chunks$grp_idx_stop & ends < n)
+    if(ncol(x = x) > 0L && length(x = chunk_ends) > 0L && any(weights == 0)){
+      fit_ends <- ends[chunk_ends]
+      before_window <- findInterval(x = grp[fit_ends] - as.double(x = width),
+                                    vec = grp)
+      positive_counts <- c(0L, cumsum(x = weights > 0))
+      has_positive_weights <- positive_counts[fit_ends + 1L] >
+        positive_counts[before_window + 1L]
+      chunk_ends <- chunk_ends[has_positive_weights]
+    }
+    for(end in chunk_ends){
+      next_rows <- seq.int(from = ends[end] + 1L, to = ends[end + 1L])
+      beta <- res$coefs[ends[end], ]
+      estimated <- !is.na(x = beta)
+      res$one_step_forecasts[next_rows] <- x[next_rows, estimated, drop = FALSE] %*%
+        beta[estimated]
+    }
+  }
+
   .set_names(res, dimnames(x))
 }
 
 .roll_regres.fit <- function(
   y, x, width, do_compute_sigmas, do_compute_R_sqs, do_1_step_forecasts, grp,
-  use_grp, do_downdates, do_compute_vcov, min_obs = 0L, use_min_obs = FALSE){
+  use_grp, do_downdates, do_compute_vcov, weights, intercept, min_obs = 0L,
+  use_min_obs = FALSE){
   roll_cpp(
     Y = y, X = x, window = width, do_compute_R_sqs = do_compute_R_sqs,
     do_compute_sigmas = do_compute_sigmas,
     do_1_step_forecasts = do_1_step_forecasts, grp = grp, use_grp = use_grp,
     do_downdates = do_downdates, min_obs = min_obs, use_min_obs = use_min_obs,
-    do_compute_vcov = do_compute_vcov)
+    do_compute_vcov = do_compute_vcov, weights = weights, intercept = intercept)
+}
+
+# Use the same pivoted QR and rank tolerance as lm for exceptional windows.
+.weighted_window <- function(x, y, weights, intercept, do_compute_sigmas,
+                             do_compute_R_sqs, do_compute_vcov){
+  fit <- stats::lm.wfit(x = x, y = y, w = weights)
+  result <- list(coefs = fit$coefficients)
+  if(do_compute_sigmas || do_compute_R_sqs || do_compute_vcov){
+    fit$terms <- terms(x = y ~ 1)
+    attr(x = fit$terms, which = "intercept") <- as.integer(x = intercept)
+    class(fit) <- "lm"
+    info <- suppressWarnings(expr = summary(object = fit))
+    if(do_compute_sigmas)
+      result$sigma <- info$sigma
+    if(do_compute_R_sqs)
+      result$r.squared <- info$r.squared
+    if(do_compute_vcov)
+      result$covariance <- vcov(object = info)
+  }
+  result
 }
 
 .set_names <- function(out, .dimnames){

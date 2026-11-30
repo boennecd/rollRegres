@@ -1,7 +1,16 @@
+# Rolling model behavior
+
+Match the results from `stats::lm()` on each window of the fitted design
+matrix. For weighted fits, match each requested result, including coefficients,
+standard errors, covariance, residual variance, R-squared, and forecasts.
+Build the formula design matrix once so coefficient columns have the same
+meaning across all windows.
+
 # Numerical tests
 
-Use a fresh `stats::lm.fit()` on the rows of each complete window as the
-reference for rolling fits. When testing nearly collinear predictors, verify
-full column rank in each reference fit. Check the first window separately
-from subsequent windows to distinguish initialization errors from update or
-downdate errors.
+Compare new rolling model behavior with a fresh `stats::lm()` fit on each
+complete window. Use the same weights in each reference fit when applicable.
+Use `stats::lm.fit()` as a reference for low-level unweighted fits. When
+testing nearly collinear predictors, verify full column rank in each reference
+fit. Check the first window separately from subsequent windows to distinguish
+initialization errors from update or downdate errors.
