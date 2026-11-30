@@ -45,9 +45,11 @@
 #'
 #' The formula interface builds the design matrix from all rows. Each window
 #' uses the same factor contrasts and other formula transformations.
-#' Weighted formula fits subtract formula offsets from the response and add
-#' the next row's offset to its forecast. For a model with coefficients, a
-#' window with all weights zero has no forecast.
+#' Weighted formula fits with offsets use a fresh fit for each window.
+#' This preserves the rounding of the fitted values that
+#' \code{summary.lm()} uses to compute weighted \eqn{R^2}. Each forecast
+#' includes the next row's offset. For a model with coefficients, a window
+#' with all weights zero has no forecast.
 #'
 #' See \code{vignette("Comparisons", package = "rollRegres")} for further
 #' examples.
@@ -117,13 +119,11 @@ roll_regres <- function(
   y <- model.response(mf)
   w <- model.weights(x = mf)
   offset <- if(!is.null(w)) model.offset(x = mf)
-  if(!is.null(offset))
-    y <- y - offset
 
   # find results
-  out <- roll_regres.fit(
+  out <- .roll_regres_fit(
     x = x, y = y, width = width, do_compute = do_compute, grp = grp,
-    do_downdates = do_downdates, min_obs = min_obs, weights = w)
+    do_downdates = do_downdates, min_obs = min_obs, weights = w, offset = offset)
   if(!is.null(offset) && !is.null(out$one_step_forecasts))
     out$one_step_forecasts <- out$one_step_forecasts + offset
 
@@ -148,8 +148,8 @@ roll_regres <- function(
 #' many rows as coefficients in each fitted window.
 #' For weighted fits, the fitter uses \code{\link[stats]{lm.wfit}} when the
 #' weighted design may lack full column rank or the fit has no residual
-#' degrees of freedom. It also uses a fresh fit for models with an intercept
-#' and a nearly constant response.
+#' degrees of freedom. It also uses a fresh fit when the residuals are
+#' small relative to the response.
 #' It uses the intercept information from \code{\link[stats]{model.matrix}}.
 #' For a plain matrix, the fitter detects an intercept when its first column
 #' contains only ones.
@@ -181,6 +181,13 @@ roll_regres <- function(
 roll_regres.fit <- function(
   x, y, width, do_compute = character(), grp = NULL, do_downdates = TRUE,
   min_obs = NULL, weights = NULL){
+  .roll_regres_fit(x = x, y = y, width = width, do_compute = do_compute, grp = grp,
+                   do_downdates = do_downdates, min_obs = min_obs, weights = weights,
+                   offset = NULL)
+}
+
+.roll_regres_fit <- function(x, y, width, do_compute, grp, do_downdates,
+                            min_obs, weights, offset){
   #####
   # checks
   assert_matrix(x, any.missing = FALSE)
@@ -236,7 +243,7 @@ roll_regres.fit <- function(
     do_compute_R_sqs    = do_compute_R_sqs,
     do_1_step_forecasts = do_1_step_forecasts,
     do_compute_vcov     = "vcov" %in% do_compute,
-    weights = quote(weights), intercept = intercept)
+    weights = quote(weights), intercept = intercept, offset = quote(offset))
   cl <- as.call(cl)
 
   #####
@@ -281,7 +288,7 @@ roll_regres.fit <- function(
     cl[c("y", "x", "grp", "min_obs", "use_min_obs")] <- list(
       quote(y[idx]), quote(x[idx, , drop = FALSE]), quote(grp[idx]),
       min_obs, use_min_obs)
-    cl$weights <- quote(weights[idx])
+    cl[c("weights", "offset")] <- list(quote(weights[idx]), quote(offset[idx]))
     o <- eval(cl, environment())
 
     # Keep the rows by position. A weighted fit can have aliased coefficients.
@@ -358,24 +365,26 @@ roll_regres.fit <- function(
 
 .roll_regres.fit <- function(
   y, x, width, do_compute_sigmas, do_compute_R_sqs, do_1_step_forecasts, grp,
-  use_grp, do_downdates, do_compute_vcov, weights, intercept, min_obs = 0L,
-  use_min_obs = FALSE){
+  use_grp, do_downdates, do_compute_vcov, weights, intercept, offset,
+  min_obs = 0L, use_min_obs = FALSE){
   roll_cpp(
     Y = y, X = x, window = width, do_compute_R_sqs = do_compute_R_sqs,
     do_compute_sigmas = do_compute_sigmas,
     do_1_step_forecasts = do_1_step_forecasts, grp = grp, use_grp = use_grp,
     do_downdates = do_downdates, min_obs = min_obs, use_min_obs = use_min_obs,
-    do_compute_vcov = do_compute_vcov, weights = weights, intercept = intercept)
+    do_compute_vcov = do_compute_vcov, weights = weights, intercept = intercept,
+    offset = offset)
 }
 
 # Use the same pivoted QR and rank tolerance as lm for exceptional windows.
-.weighted_window <- function(x, y, weights, intercept, do_compute_sigmas,
+.weighted_window <- function(x, y, weights, intercept, offset, do_compute_sigmas,
                              do_compute_R_sqs, do_compute_vcov){
-  fit <- stats::lm.wfit(x = x, y = y, w = weights)
+  fit <- stats::lm.wfit(x = x, y = y, w = weights, offset = offset)
   result <- list(coefs = fit$coefficients)
   if(do_compute_sigmas || do_compute_R_sqs || do_compute_vcov){
     fit$terms <- terms(x = y ~ 1)
     attr(x = fit$terms, which = "intercept") <- as.integer(x = intercept)
+    fit$offset <- offset
     class(fit) <- "lm"
     info <- suppressWarnings(expr = summary(object = fit))
     if(do_compute_sigmas)

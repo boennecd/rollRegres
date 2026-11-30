@@ -368,11 +368,11 @@ public:
     return dot(z.get() + first, z.get() + first, p - first);
   }
 
-  bool has_nearly_constant_response() const {
-    const double cutoff = 1e-6 * z[0];
-    // At this scale, roundoff from the mean can affect both the residual
-    // variance and summary.lm's centering of the fitted values.
-    return fitted_sum_squares(true) + get_ss() < cutoff * cutoff;
+  bool has_small_residuals() const {
+    // Near an exact fit, roundoff from previous windows can dominate the
+    // residual norm. A fresh fit also reproduces lm's centering for R-squared.
+    constexpr double relative_cutoff_squared = 1e-12;
+    return get_ss() < relative_cutoff_squared * fitted_sum_squares(false);
   }
 
   double weighted_r_squared(const bool intercept) const {
@@ -404,12 +404,14 @@ Rcpp::List roll_cpp(
     const bool use_min_obs = false, const int min_obs = 0L,
     const bool do_compute_vcov = false,
     Rcpp::Nullable<Rcpp::NumericVector> weights = R_NilValue,
-    const bool intercept = false){
+    const bool intercept = false,
+    Rcpp::Nullable<Rcpp::NumericVector> offset = R_NilValue){
   const std::size_t n = X.n_rows, p = X.n_cols, too_low = p * 2L;
   const bool weighted = weights.isNotNull();
+  const bool has_offset = weighted && offset.isNotNull();
   const bool compute_residual_norm =
     weighted || do_compute_R_sqs || do_compute_sigmas || do_compute_vcov;
-  Rcpp::NumericVector w;
+  Rcpp::NumericVector w, offsets;
   arma::rowvec sqrt_weights;
   arma::vec weighted_y;
   std::vector<std::size_t> positive_counts;
@@ -417,16 +419,23 @@ Rcpp::List roll_cpp(
     w = Rcpp::NumericVector(weights.get());
     if(static_cast<std::size_t>(w.size()) != n)
       Rcpp::stop("Supply one weight for each row.");
-    sqrt_weights.set_size(n);
-    weighted_y.set_size(n);
     positive_counts.resize(n + 1);
-    for(std::size_t i = 0; i < n; ++i){
-      sqrt_weights[i] = std::sqrt(w[i]);
-      weighted_y[i] = sqrt_weights[i] * Y[i];
+    for(std::size_t i = 0; i < n; ++i)
       positive_counts[i + 1] = positive_counts[i] + (w[i] > 0.);
+    if(has_offset){
+      offsets = Rcpp::NumericVector(offset.get());
+      if(static_cast<std::size_t>(offsets.size()) != n)
+        Rcpp::stop("Supply one offset for each row.");
+    } else {
+      sqrt_weights.set_size(n);
+      weighted_y.set_size(n);
+      for(std::size_t i = 0; i < n; ++i){
+        sqrt_weights[i] = std::sqrt(w[i]);
+        weighted_y[i] = sqrt_weights[i] * Y[i];
+      }
+      if(!weighted_y.is_finite())
+        Rcpp::stop("The weighted response must be finite.");
     }
-    if(!weighted_y.is_finite())
-      Rcpp::stop("The weighted response must be finite.");
   }
 
   /* initalize output */
@@ -466,7 +475,7 @@ Rcpp::List roll_cpp(
 
   std::size_t this_grp_start = -1L;
 
-  roll_cpp_worker worker(X, weighted ? weighted_y : Y, sqrt_weights);
+  std::unique_ptr<roll_cpp_worker> worker;
   bool use_rolling_fit = false;
 
   /* compute values */
@@ -513,20 +522,22 @@ Rcpp::List roll_cpp(
     if(!do_warn and sample_size < too_low)
       do_warn = true;
 
-    if(!weighted || (positive_count > p && p > 0)){
+    if(!weighted || (!has_offset && positive_count > p && p > 0)){
+      if(!worker)
+        worker.reset(new roll_cpp_worker(X, weighted ? weighted_y : Y, sqrt_weights));
       if(!use_rolling_fit)
-        worker.factor_window(start, end);
+        worker->factor_window(start, end);
       else {
-        worker.update(old_end, end);
-        if(old_start < start && !worker.downdate(old_start, start, weighted)){
+        worker->update(old_end, end);
+        if(old_start < start && !worker->downdate(old_start, start, weighted)){
           if(!weighted)
             throw std::runtime_error("'dchdd' failed with code -1");
-          worker.factor_window(start, end);
+          worker->factor_window(start, end);
         }
       }
       if(compute_residual_norm)
-        worker.recover_residual_norm(start, end);
-      use_rolling_fit = !weighted || worker.has_full_rank();
+        worker->recover_residual_norm(start, end);
+      use_rolling_fit = !weighted || worker->has_full_rank();
     } else
       use_rolling_fit = false;
 
@@ -535,25 +546,29 @@ Rcpp::List roll_cpp(
       covariances.begin() + this_grp_start * covariance_size : nullptr;
     double sigma = NA_REAL, r_squared = NA_REAL;
     const bool use_window_fit = !use_rolling_fit ||
-      (weighted && intercept && worker.has_nearly_constant_response());
+      (weighted && worker->has_small_residuals());
     if(!use_window_fit){
-      worker.set_coef(coefficients);
+      worker->set_coef(coefficients);
       if(do_compute_sigmas || covariance){
         const double sigma_squared = positive_count == p ? R_NaN :
-          worker.get_ss() / (positive_count - p);
+          worker->get_ss() / (positive_count - p);
         sigma = std::sqrt(sigma_squared);
         if(covariance)
-          worker.set_covariance(covariance, sigma_squared);
+          worker->set_covariance(covariance, sigma_squared);
       }
       if(do_compute_R_sqs)
-        r_squared = weighted ? worker.weighted_r_squared(intercept) :
-          (ss_tot - worker.get_ss()) / ss_tot;
+        r_squared = weighted ? worker->weighted_r_squared(intercept) :
+          (ss_tot - worker->get_ss()) / ss_tot;
     } else {
       Rcpp::Function fit_window = Rcpp::Environment::namespace_env("rollRegres")[
         ".weighted_window"];
+      const Rcpp::Range rows(start, end - 1);
+      Rcpp::RObject window_offset = R_NilValue;
+      if(has_offset)
+        window_offset = Rcpp::NumericVector(offsets[rows]);
       const Rcpp::List fit = fit_window(
         arma::mat(X.rows(start, end - 1)), arma::vec(Y.subvec(start, end - 1)),
-        Rcpp::NumericVector(w[Rcpp::Range(start, end - 1)]), intercept,
+        Rcpp::NumericVector(w[rows]), intercept, window_offset,
         do_compute_sigmas, do_compute_R_sqs, do_compute_vcov);
       const Rcpp::NumericVector beta = fit["coefs"];
       std::copy(beta.begin(), beta.end(), coefficients);
@@ -590,7 +605,7 @@ Rcpp::List roll_cpp(
               prediction += coefficients[col] * X(next_i, col);
           one_step_forecasts[next_i] = prediction;
         } else
-          one_step_forecasts[next_i] = worker.predict(next_i);
+          one_step_forecasts[next_i] = worker->predict(next_i);
       }
     }
   }

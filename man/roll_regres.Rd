@@ -99,9 +99,11 @@ with or without an intercept. Forecasts use the original predictor values.
 
 The formula interface builds the design matrix from all rows. Each window
 uses the same factor contrasts and other formula transformations.
-Weighted formula fits subtract formula offsets from the response and add
-the next row's offset to its forecast. For a model with coefficients, a
-window with all weights zero has no forecast.
+Weighted formula fits with offsets use a fresh fit for each window.
+This preserves the rounding of the fitted values that
+\code{summary.lm()} uses to compute weighted \eqn{R^2}. Each forecast
+includes the next row's offset. For a model with coefficients, a window
+with all weights zero has no forecast.
 
 See \code{vignette("Comparisons", package = "rollRegres")} for further
 examples.

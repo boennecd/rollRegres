@@ -87,6 +87,18 @@ test_that(desc = "weighted formula fits include offsets", code = {
   }
 })
 
+test_that(desc = "weighted R-squared follows lm when large offsets round fitted values", code = {
+  i <- seq_len(length.out = 10L)
+  dat <- data.frame(x = i, off = 1e14, w = i,
+                    y = 1e14 + c(0.01, 0.025, 0.02, 0.031, 0.05, 0.07, 0.08,
+                                 0.105, 0.07, 0.17))
+  formula <- y ~ x + offset(off)
+  fit <- roll_regres(formula = formula, data = dat, weights = w, width = 5L,
+                     do_compute = c("sigmas", "r.squareds", "vcov"))
+  reference <- lm(formula = formula, data = dat[1:5, ], weights = w)
+  expect_weighted_window(fit = fit, row = 5L, reference = reference)
+})
+
 test_that(desc = "weighted formula fits keep the factor contrasts across windows", code = {
   dat <- data.frame(x = factor(x = c("a", "a", "b", "b", "c", "c", "b", "c")),
                     y = c(1, 3, 7, 5, 4, 8, 2, 7), w = seq_len(length.out = 8L))
@@ -219,4 +231,21 @@ test_that(desc = "residual variance for a nearly constant response is independen
   reference <- lm(formula = y ~ 1, data = dat[7:13, ], weights = w)
   expect_equal(object = unname(obj = intercept_fit$sigmas[13L]),
                expected = sigma(object = reference), tolerance = 1e-11)
+})
+
+test_that(desc = "residual variance follows lm for nearly exact weighted fits", code = {
+  i <- seq_len(length.out = 12L)
+  dat <- data.frame(x = c(2, 4, 1, 6, 3, 7, 9, 5, 8, 2, 4, 1),
+                    w = c(1, 2, 3, 7, 1, 42, 10, 5, 12, 100, 1, 57))
+  for (intercept in c(FALSE, TRUE)) {
+    dat$y <- 1e10 * (dat$x + intercept) + sin(x = i) * 1e-3
+    formula <- if (intercept) y ~ x else y ~ 0 + x
+    fit <- roll_regres(formula = formula, data = dat, weights = w, width = 5L,
+                       do_compute = c("sigmas", "vcov"))
+    for (end in 5:12) {
+      reference <- lm(formula = formula, data = dat[(end - 4L):end, ], weights = w)
+      expect_equal(object = unname(obj = fit$sigmas[end]), expected = sigma(object = reference),
+                   tolerance = 1e-11)
+    }
+  }
 })
