@@ -256,3 +256,28 @@ test_that(desc = "the formula interface accepts full-rank square windows", code 
                expected = matrix(data = 2, nrow = 4L, ncol = 2L))
   expect_true(object = all(is.nan(x = result$sigmas[2:5])))
 })
+
+test_that(desc = "unweighted rolling fits recover when a dominant observation leaves", code = {
+  y <- c(9, 8, 7, 5, 2, 1, 3)
+  for(dominant in c(1e12, 1e16)){
+    x <- cbind(1, x = c(dominant, 1:6))
+    fit <- roll_regres.fit(x = x, y = y, width = 4L,
+                           do_compute = c("sigmas", "vcov", "1_step_forecasts"))
+    for(end in 5:7){
+      rows <- (end - 3L):end
+      reference <- lm(formula = y ~ x, data = data.frame(y = y[rows], x = x[rows, 2L]))
+      expect_equal(object = unname(obj = fit$coefs[end, ]),
+                   expected = unname(obj = coef(object = reference)))
+      expect_equal(object = fit$sigmas[end], expected = sigma(object = reference))
+      expect_equal(object = unname(obj = vcov(object = fit)[, , end]),
+                   expected = unname(obj = vcov(object = reference)))
+      if(end < 7L)
+        expect_equal(object = fit$one_step_forecasts[end + 1L],
+                     expected = unname(obj = predict(object = reference,
+                                         newdata = data.frame(x = x[end + 1L, 2L]))))
+    }
+  }
+  x <- cbind(1, x = c(1e16, rep(x = 1, times = 6L)))
+  expect_error(object = roll_regres.fit(x = x, y = y, width = 4L),
+               regexp = "rank deficient")
+})

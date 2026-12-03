@@ -294,3 +294,21 @@ test_that(desc = "forecast-only rows use their original design without scaling",
   expect_equal(object = fit$one_step_forecasts[5L],
                expected = predict(object = reference, newdata = dat[5L, ]))
 })
+
+test_that(desc = "weighted rolling estimates agree with lm after hundreds of downdates", code = {
+  i <- seq_len(length.out = 512L)
+  dat <- data.frame(x = sin(x = i / 3), z = cos(x = i / 7),
+                    y = cos(x = i / 5) + i / 100, w = 1 + (i %% 11L) / 3)
+  width <- 32L
+  fit <- roll_regres(formula = y ~ x + z, data = dat, weights = w, width = width,
+                     do_compute = c("vcov", "sigmas", "r.squareds", "1_step_forecasts"))
+  for(end in c(width, width + 1L, 128L, 256L, 511L, 512L)){
+    rows <- (end - width + 1L):end
+    reference <- lm(formula = y ~ x + z, data = dat[rows, ], weights = w)
+    expect_weighted_window(fit = fit, row = end, reference = reference)
+    if(end < nrow(x = dat))
+      expect_equal(object = fit$one_step_forecasts[end + 1L],
+                   expected = predict(object = reference, newdata = dat[end + 1L, ]),
+                   tolerance = 1e-11)
+  }
+})

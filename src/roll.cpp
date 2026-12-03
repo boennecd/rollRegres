@@ -269,16 +269,11 @@ public:
     ss_sqrt_scale = ss_sqrt;
   }
 
-  bool has_full_rank() const {
+  bool has_full_rank(double tolerance) const {
     // Test the diagonal against the original column norm, as in lm's QR.
-    // Use a wider cutoff to send borderline cases to a fresh pivoted fit.
-    constexpr double rank_guard = 1e-6;
     for(int col = 0; col < p; ++col){
-      const double *column = R.get() + static_cast<std::size_t>(col) * p;
-      double max_entry = 0.;
-      for(int row = 0; row <= col; ++row)
-        max_entry = std::max(max_entry, std::abs(column[row]));
-      if(!(std::abs(column[col]) > rank_guard * std::sqrt(col + 1.) * max_entry))
+      const arma::vec column(R.get() + static_cast<std::size_t>(col) * p, col + 1, false);
+      if(!(std::abs(column[col]) > tolerance * arma::norm(column, 2)))
         return false;
     }
     return true;
@@ -301,7 +296,7 @@ public:
   }
 
   bool downdate
-  (const std::size_t start, const std::size_t end, const bool weighted)
+  (const std::size_t start, const std::size_t end)
   {
     check_start_end(start, end);
 
@@ -324,8 +319,8 @@ public:
         return false;
       // The product of cosines is sqrt(1 - leverage). Near unit leverage,
       // roundoff can hide a loss of rank or leave an inaccurate factor.
-      if(weighted && std::accumulate(c.get(), c.get() + p, 1.,
-                                     [](double a, double b){ return a * b; }) < 0.1)
+      if(std::accumulate(c.get(), c.get() + p, 1.,
+                         [](double a, double b){ return a * b; }) < 0.1)
         return false;
     }
     return true;
@@ -532,14 +527,14 @@ Rcpp::List roll_cpp(
         worker->factor_window(start, end);
       else {
         worker->update(old_end, end);
-        if(old_start < start && !worker->downdate(old_start, start, weighted)){
-          if(!weighted)
-            throw std::runtime_error("'dchdd' failed with code -1");
+        if(old_start < start && !worker->downdate(old_start, start)){
           worker->factor_window(start, end);
+          if(!weighted && !worker->has_full_rank(1e-7))
+            throw std::runtime_error("Unweighted window is rank deficient after downdate.");
         } else if(compute_residual_norm)
           worker->recover_residual_norm(start, end, weighted);
       }
-      use_rolling_fit = !weighted || worker->has_full_rank();
+      use_rolling_fit = !weighted || worker->has_full_rank(1e-6);
     } else
       use_rolling_fit = false;
 
