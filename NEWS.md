@@ -4,6 +4,7 @@
   Weighted fits follow `stats::lm()` for coefficients, residual standard
   deviations, R-squared, covariance, and standard errors. Forecasts use the
   original predictor values.
+* Grouped forecasts use the preceding observed group's fit across gaps in group IDs.
 
 # rollRegres 0.1.6
 

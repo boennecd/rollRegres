@@ -90,9 +90,8 @@ cause an error.
 
 Each coefficient row corresponds to the window ending at that row or
 group. All rows in a group share the same fit. A forecast uses the
-preceding observed row's or group's fit. In unweighted fits, a gap in
-group IDs can leave the next group's forecasts missing even when the
-preceding group has a fit. Rows without a fit have missing coefficients.
+preceding observed row's or group's fit, including across gaps in group
+IDs. Rows without a fit have missing coefficients.
 If no rolling window meets \code{min_obs}, the fitter warns and returns
 \code{NULL}.
 

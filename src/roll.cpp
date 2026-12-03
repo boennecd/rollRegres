@@ -1,3 +1,4 @@
+#include <R_ext/Applic.h>
 #include "R_ext/RS.h" /* for e.g., `F77_CALL` macro */
 #include "arma.h"
 #include "BLAS_LINPACK.h"
@@ -143,7 +144,7 @@ public:
     start_(0L), end_(0L)
   {
 #ifdef ROLL_DEBUG
-    if(grp and grp->n_elem != n)
+    if(grp and grp->n_elem < n)
       throw std::invalid_argument("invalid 'grp' size and 'n'");
 #endif
 
@@ -190,7 +191,6 @@ public:
 
 /* Does essentially as described in the LINPACK guide */
 class roll_cpp_worker {
-  const double *last_coef = nullptr;
   using dptr = std::unique_ptr<double[]>;
 
   arma::mat X_T;
@@ -332,8 +332,6 @@ public:
   }
 
   void set_coef(double *out) {
-    last_coef = out;
-
     /* copy first elements of Q^\top y */
     for(int j = 0; j < p; ++j)
       *(out + j) = z[j];
@@ -395,15 +393,6 @@ public:
     return mss / (mss + get_ss());
   }
 
-  double predict(const std::size_t i_new) {
-#ifdef ROLL_DEBUG
-    if(!last_coef)
-      throw std::logic_error("'predict' called before 'set_coef'");
-    if((int)i_new >= n)
-      throw std::invalid_argument("Invalid 'i_new'");
-#endif
-    return dot(last_coef, X_T.memptr() + i_new * p, p);
-  }
 };
 
 //' @import Rcpp
@@ -418,7 +407,7 @@ Rcpp::List roll_cpp(
     const bool do_compute_vcov = false,
     Rcpp::Nullable<Rcpp::NumericVector> weights = R_NilValue,
     const bool intercept = false,
-    Rcpp::Nullable<Rcpp::NumericVector> offset = R_NilValue){
+    Rcpp::Nullable<Rcpp::NumericVector> offset = R_NilValue, const int fit_rows = -1){
   const std::size_t n = X.n_rows, p = X.n_cols, too_low = p * 2L;
   const bool weighted = weights.isNotNull();
   const bool has_offset = weighted && offset.isNotNull();
@@ -481,10 +470,10 @@ Rcpp::List roll_cpp(
   double y_bar = 0., ss_tot = 0.;
   unsigned int t = 0L;
 
-  roll_cpp_indices idxs = ([&]{
-    const arma::ivec *ptr = use_grp ? &grp : nullptr;
-    return roll_cpp_indices(n, window, ptr, use_min_obs, min_obs);
-  })();
+  const std::size_t fit_end = fit_rows < 0 ? n : static_cast<std::size_t>(fit_rows);
+  if(fit_end == 0 || fit_end > n)
+    Rcpp::stop("Invalid number of rows for fitting.");
+  roll_cpp_indices idxs(fit_end, window, use_grp ? &grp : nullptr, use_min_obs, min_obs);
 
   std::size_t this_grp_start = -1L;
 
@@ -492,7 +481,7 @@ Rcpp::List roll_cpp(
   bool use_rolling_fit = false;
 
   /* compute values */
-  for(unsigned int i = 0L; i < n; i = idxs.end()){
+  for(std::size_t i = 0; i < fit_end; i = idxs.end()){
     const std::size_t old_start = idxs.start(), old_end = idxs.end();
     if(!is_first)
       idxs.move(do_downdates);
@@ -571,25 +560,62 @@ Rcpp::List roll_cpp(
         r_squared = weighted ? worker->weighted_r_squared(intercept) :
           (ss_tot - worker->get_ss()) / ss_tot;
     } else {
-      Rcpp::Function fit_window = Rcpp::Environment::namespace_env("rollRegres")[
-        ".weighted_window"];
-      const Rcpp::Range rows(start, end - 1);
-      Rcpp::RObject window_offset = R_NilValue;
-      if(has_offset)
-        window_offset = Rcpp::NumericVector(offsets[rows]);
-      const Rcpp::List fit = fit_window(
-        arma::mat(X.rows(start, end - 1)), arma::vec(Y.subvec(start, end - 1)),
-        Rcpp::NumericVector(w[rows]), intercept, window_offset,
-        do_compute_sigmas, do_compute_R_sqs, do_compute_vcov);
-      const Rcpp::NumericVector beta = fit["coefs"];
-      std::copy(beta.begin(), beta.end(), coefficients);
-      if(do_compute_sigmas)
-        sigma = Rcpp::as<double>(fit["sigma"]);
-      if(do_compute_R_sqs)
-        r_squared = Rcpp::as<double>(fit["r.squared"]);
-      if(covariance){
-        const Rcpp::NumericVector slice = fit["covariance"];
-        std::copy(slice.begin(), slice.end(), covariance);
+      // lm.wfit uses dqrls on just the positive-weight rows.
+      int rows = positive_count, cols = p, responses = 1, rank = 0;
+      arma::mat qr(rows, cols);
+      arma::vec response(rows), residuals(rows), fitted(rows), window_weights(rows);
+      arma::vec beta(cols), effects(rows), qraux(cols), work(2 * cols);
+      std::vector<int> pivot(cols);
+      std::iota(pivot.begin(), pivot.end(), 0);
+      for(std::size_t i = start, j = 0; i < end; ++i){
+        if(w[i] == 0.)
+          continue;
+        const double scale = std::sqrt(w[i]);
+        qr.row(j) = scale * X.row(i);
+        window_weights[j] = w[i];
+        fitted[j] = Y[i] - (has_offset ? offsets[i] : 0.);
+        response[j] = scale * fitted[j];
+        ++j;
+      }
+      residuals = response;
+      if(rows && cols){
+        if(!qr.is_finite() || !response.is_finite())
+          Rcpp::stop("The weighted design and response must be finite.");
+        double tolerance = 1e-7;
+        F77_CALL(dqrls)(qr.memptr(), &rows, &cols, response.memptr(), &responses,
+                        &tolerance, beta.memptr(), residuals.memptr(), effects.memptr(),
+                        &rank, pivot.data(), qraux.memptr(), work.memptr());
+        for(int j = 0; j < rank; ++j)
+          coefficients[pivot[j]] = beta[j];
+      }
+      const double rss = arma::dot(residuals, residuals);
+      const double variance = rss / (rows - rank);
+      sigma = std::sqrt(variance);
+      r_squared = 0.;
+      if(do_compute_R_sqs && rank > static_cast<int>(intercept)){
+        fitted -= residuals / arma::sqrt(window_weights);
+        // summary.lm subtracts the offset from fitted values on the response scale.
+        if(has_offset)
+          for(std::size_t i = start, j = 0; i < end; ++i)
+            if(w[i] > 0.){
+              fitted[j] = (fitted[j] + offsets[i]) - offsets[i];
+              ++j;
+            }
+        if(intercept)
+          fitted -= arma::accu(window_weights % fitted / arma::accu(window_weights));
+        const double mss = arma::dot(window_weights, arma::square(fitted));
+        r_squared = mss / (mss + rss);
+      }
+      if(covariance && rank > 0){
+        arma::mat inverse = qr.submat(0, 0, rank - 1, rank - 1);
+        const int info = invert_crossproduct(inverse.memptr(), rank);
+        if(info != 0)
+          throw std::runtime_error("'dpotri' failed with code " + std::to_string(info));
+        for(int col = 0; col < rank; ++col)
+          for(int row = 0; row <= col; ++row){
+            const auto i = pivot[row], j = pivot[col];
+            covariance[i + j * p] = covariance[j + i * p] = variance * inverse(row, col);
+          }
       }
     }
 
@@ -609,14 +635,11 @@ Rcpp::List roll_cpp(
       unsigned int next_i = idxs.end();
       int next_grp = grp[next_i];
       for(; next_i < n and grp[next_i] == next_grp; ++next_i){
-        if(weighted){
-          double prediction = 0.;
-          for(std::size_t col = 0; col < p; ++col)
-            if(!R_IsNA(coefficients[col]))
-              prediction += coefficients[col] * X(next_i, col);
-          one_step_forecasts[next_i] = prediction;
-        } else
-          one_step_forecasts[next_i] = worker->predict(next_i);
+        double prediction = 0.;
+        for(std::size_t col = 0; col < p; ++col)
+          if(!R_IsNA(coefficients[col]))
+            prediction += coefficients[col] * X(next_i, col);
+        one_step_forecasts[next_i] = prediction;
       }
     }
   }

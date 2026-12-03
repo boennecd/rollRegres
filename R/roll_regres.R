@@ -36,9 +36,8 @@
 #'
 #' Each coefficient row corresponds to the window ending at that row or
 #' group. All rows in a group share the same fit. A forecast uses the
-#' preceding observed row's or group's fit. In unweighted fits, a gap in
-#' group IDs can leave the next group's forecasts missing even when the
-#' preceding group has a fit. Rows without a fit have missing coefficients.
+#' preceding observed row's or group's fit, including across gaps in group
+#' IDs. Rows without a fit have missing coefficients.
 #' If no rolling window meets \code{min_obs}, the fitter warns and returns
 #' \code{NULL}.
 #'
@@ -262,9 +261,13 @@ roll_regres.fit <- function(
     return(.set_names(eval(cl, environment()), dimnames(x)))
   }
 
-  if(do_1_step_forecasts && !weighted)
-    warning(sQuote("1_step_forecasts"), " not implemented with large gaps in",
-            " ", sQuote("grp"), ". The results do not contain all values")
+  # Include the next observed group for prediction after the last fit.
+  forecast_stops <- chunks$grp_idx_stop
+  if(do_1_step_forecasts){
+    ends <- which(x = c(diff(x = grp) != 0L, TRUE))
+    groups <- match(x = forecast_stops, table = ends)
+    forecast_stops <- ends[pmin(groups + 1L, length(x = ends))]
+  }
 
   # compute for each chunk
   use_min_obs <- logical(length(chunks$grp_idx_start))
@@ -276,30 +279,35 @@ roll_regres.fit <- function(
     use_min_obs[-1] <- TRUE
   use_min_obs[1] <- grp[chunks$has_value_start[1]] - grp[1L] >= width
   out <- mapply(function(grp_idx_start, grp_idx_stop, has_value_start,
-                         use_min_obs){
+                         use_min_obs, forecast_stop){
     # compute
-    idx <- grp_idx_start:grp_idx_stop
+    idx <- grp_idx_start:forecast_stop
     cl[c("y", "x", "grp", "min_obs", "use_min_obs")] <- list(
       quote(y[idx]), quote(x[idx, , drop = FALSE]), quote(grp[idx]),
       min_obs, use_min_obs)
     cl[c("weights", "offset")] <- list(quote(weights[idx]), quote(offset[idx]))
+    cl$fit_rows <- grp_idx_stop - grp_idx_start + 1L
     o <- eval(cl, environment())
 
     # Keep the rows by position. A weighted fit can have aliased coefficients.
     idx_out <- has_value_start:grp_idx_stop
     keep <- idx_out - grp_idx_start + 1L
-    if(weighted && do_1_step_forecasts)
-      o$one_step_forecasts[grp[idx] == grp[has_value_start]] <- NA_real_
+    forecast_idx <- integer()
+    if(do_1_step_forecasts){
+      forecast_idx <- idx[grp[idx] > grp[has_value_start]]
+      o$one_step_forecasts <- o$one_step_forecasts[forecast_idx - grp_idx_start + 1L]
+    }
     o$coefs <- o$coefs[keep, , drop = FALSE]
     if(!is.null(o$vcov))
       o$vcov <- o$vcov[, , keep, drop = FALSE]
-    other <- !names(x = o) %in% c("coefs", "vcov")
+    other <- !names(x = o) %in% c("coefs", "vcov", "one_step_forecasts")
     o[other] <- lapply(o[other], "[", keep)
 
     # return with the index to insert at
-    list(out = o, idx = idx_out)
+    list(out = o, idx = idx_out, forecast_idx = forecast_idx)
   }, grp_idx_stop = chunks$grp_idx_stop, grp_idx_start = chunks$grp_idx_start,
   has_value_start = chunks$has_value_start, use_min_obs = use_min_obs,
+  forecast_stop = forecast_stops,
   SIMPLIFY = FALSE)
 
   # insert values
@@ -319,8 +327,10 @@ roll_regres.fit <- function(
     stop("Invalid type")
   })
 
-  scalar_outputs <- setdiff(x = names(x = res), y = c("coefs", "vcov"))
+  scalar_outputs <- setdiff(x = names(x = res), y = c("coefs", "vcov", "one_step_forecasts"))
   for(z in out){
+    if(do_1_step_forecasts)
+      res$one_step_forecasts[z$forecast_idx] <- z$out$one_step_forecasts
     res$coefs[z$idx, ] <- z$out$coefs
     if(!is.null(res$vcov))
       res$vcov[, , z$idx] <- z$out$vcov
@@ -332,63 +342,20 @@ roll_regres.fit <- function(
     }
   }
 
-  if(weighted && do_1_step_forecasts){
-    # The next group can be outside the chunk even when its forecast is defined.
-    ends <- which(x = c(diff(x = grp) != 0L, TRUE))
-    chunk_ends <- which(x = ends %in% chunks$grp_idx_stop & ends < n)
-    if(ncol(x = x) > 0L && length(x = chunk_ends) > 0L && any(weights == 0)){
-      fit_ends <- ends[chunk_ends]
-      before_window <- findInterval(x = grp[fit_ends] - as.double(x = width),
-                                    vec = grp)
-      positive_counts <- c(0L, cumsum(x = weights > 0))
-      has_positive_weights <- positive_counts[fit_ends + 1L] >
-        positive_counts[before_window + 1L]
-      chunk_ends <- chunk_ends[has_positive_weights]
-    }
-    for(end in chunk_ends){
-      next_rows <- seq.int(from = ends[end] + 1L, to = ends[end + 1L])
-      beta <- res$coefs[ends[end], ]
-      estimated <- !is.na(x = beta)
-      res$one_step_forecasts[next_rows] <- x[next_rows, estimated, drop = FALSE] %*%
-        beta[estimated]
-    }
-  }
-
   .set_names(res, dimnames(x))
 }
 
 .roll_regres.fit <- function(
   y, x, width, do_compute_sigmas, do_compute_R_sqs, do_1_step_forecasts, grp,
   use_grp, do_downdates, do_compute_vcov, weights, intercept, offset,
-  min_obs = 0L, use_min_obs = FALSE){
+  min_obs = 0L, use_min_obs = FALSE, fit_rows = nrow(x = x)){
   roll_cpp(
     Y = y, X = x, window = width, do_compute_R_sqs = do_compute_R_sqs,
     do_compute_sigmas = do_compute_sigmas,
     do_1_step_forecasts = do_1_step_forecasts, grp = grp, use_grp = use_grp,
     do_downdates = do_downdates, min_obs = min_obs, use_min_obs = use_min_obs,
     do_compute_vcov = do_compute_vcov, weights = weights, intercept = intercept,
-    offset = offset)
-}
-
-# Use the same pivoted QR and rank tolerance as lm for exceptional windows.
-.weighted_window <- function(x, y, weights, intercept, offset, do_compute_sigmas,
-                             do_compute_R_sqs, do_compute_vcov){
-  fit <- stats::lm.wfit(x = x, y = y, w = weights, offset = offset)
-  result <- list(coefs = fit$coefficients)
-  if(do_compute_sigmas || do_compute_R_sqs || do_compute_vcov){
-    fit$terms <- terms(x = y ~ 1)
-    attr(x = fit$terms, which = "intercept") <- as.integer(x = intercept)
-    fit$offset <- offset
-    class(fit) <- "lm"
-    info <- suppressWarnings(expr = summary(object = fit))
-    if(do_compute_sigmas)
-      result$sigma <- info$sigma
-    if(do_compute_R_sqs)
-      result$r.squared <- info$r.squared
-    if(do_compute_vcov)
-      result$covariance <- vcov(object = info)
-  }
-  result
+    offset = offset, fit_rows = fit_rows)
 }
 
 .set_names <- function(out, .dimnames){

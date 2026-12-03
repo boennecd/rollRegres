@@ -257,3 +257,29 @@ test_that(desc = "native QR rebuild omits zero-weight rows from a nearly exact f
   reference <- lm(formula = y ~ x, data = dat[4:9, ], weights = w)
   expect_weighted_window(fit = fit, row = 9L, reference = reference)
 })
+
+test_that(desc = "unit weights and unweighted fits forecast across the same group gaps", code = {
+  grp <- rep(x = c(1L, 2L, 3L, 5L, 6L, 7L), each = 3L)
+  i <- seq_along(along.with = grp)
+  dat <- data.frame(x = sin(x = i), y = cos(x = i))
+  fit <- function(weights)
+    roll_regres(formula = y ~ x, data = dat, weights = weights, width = 2L,
+                grp = grp, min_obs = 6L, do_compute = "1_step_forecasts")
+  unweighted <- fit(weights = NULL)
+  weighted <- fit(weights = rep(x = 1, times = length(x = grp)))
+  expect_equal(object = unweighted$one_step_forecasts, expected = weighted$one_step_forecasts)
+  reference <- lm(formula = y ~ x, data = dat[grp %in% 2:3, ])
+  expect_equal(object = unweighted$one_step_forecasts[grp == 5L],
+               expected = predict(object = reference, newdata = dat[grp == 5L, ]))
+})
+
+test_that(desc = "weighted covariance follows the QR pivot when a middle column is aliased", code = {
+  dat <- data.frame(x = 1:9, duplicate = 1:9, z = (1:9)^2, y = sin(x = 1:9), w = 1:9)
+  formula <- y ~ x + duplicate + z
+  fit <- roll_regres(formula = formula, data = dat, weights = w, width = 8L,
+                     do_compute = c("vcov", "sigmas", "r.squareds"))
+  for(end in 8:9){
+    reference <- lm(formula = formula, data = dat[(end - 7L):end, ], weights = w)
+    expect_weighted_window(fit = fit, row = end, reference = reference)
+  }
+})
