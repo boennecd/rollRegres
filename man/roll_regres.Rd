@@ -23,28 +23,27 @@ roll_regres(
 \method{vcov}{roll_regres}(object, se = FALSE, ...)
 }
 \arguments{
-\item{formula}{as \code{formula} in \code{\link[stats]{lm}}.}
+\item{formula}{a model formula as in \code{\link[stats]{lm}}.}
 
-\item{data}{an optional \code{data.frame} containing the variables in the model.}
+\item{data}{an optional data frame containing the model variables.}
 
-\item{width}{integer with the width of the moving window. Only used if
-\code{do_downdates == TRUE}.}
+\item{width}{integer window width in rows, or in group units with \code{grp}.
+For expanding fits, this sets the initial window width.}
 
-\item{contrasts}{list passed to \code{\link[stats:model.matrix]{model.matrix.default}}s
-\code{contrasts.arg} argument.}
+\item{contrasts}{an optional list for the \code{contrasts.arg} argument of
+\code{\link[stats]{model.matrix}}.}
 
 \item{do_compute}{character vector of optional outputs. See Details in
-\code{\link{roll_regres}} for the supported values.}
+\code{\link{roll_regres}}.}
 
-\item{grp}{integer vector to be used if you e.g., want to run the regression
-over weekly blocks of data. See "Details" in \code{\link{roll_regres}}.}
+\item{grp}{an optional sorted integer vector with one group ID per row.
+Rows with the same ID enter and leave the window together.}
 
-\item{do_downdates}{logical which is \code{TRUE} if you want a rolling
-window regressions. Otherwise, an expanding window is used.}
+\item{do_downdates}{logical. Use \code{TRUE} for a rolling window or
+\code{FALSE} to expand the window from the start of the data.}
 
-\item{min_obs}{positive integer with minimum number of observation that are
-required in a window. Useful if there are gaps in \code{grp} or unequal
-number of observations for each \code{grp}.}
+\item{min_obs}{minimum number of rows in a rolling window. The default
+is twice the number of design matrix columns.}
 
 \item{weights}{an optional numeric vector with one finite, nonnegative
 weight per observation. The formula interface evaluates it in \code{data},
@@ -72,9 +71,9 @@ coefficients. With zero residual degrees of freedom, the covariance of
 estimable coefficients is undefined (\code{NaN}).
 }
 \description{
-Method for fast rolling and expanding regression models. I.e.,
-linear models estimated over a moving window or expanding window of data.
-The function assumes that data is ordered.
+Fit a linear model to each rolling or expanding window of
+ordered observations. Use \code{\link[stats]{lm}} as the reference fit
+on each window's rows of the design matrix.
 }
 \details{
 \code{do_compute} can include any of the following values.
@@ -85,29 +84,22 @@ The function assumes that data is ordered.
   \item{\code{"vcov"}}{Coefficient covariance matrices.}
 }
 
-\code{grp} is a sorted integer vector if you want to make "block" updates.
-E.g., \code{grp} could be an integer vector with the week number. The
-\code{width} argument is relative to the \code{grp} argument if the
-\code{grp} argument is not \code{NULL}. The indices of \code{grp} should
-match with the other data objects.
+The formula interface builds the design matrix once. All windows use the
+same factor contrasts and formula transformations. Missing model values
+cause an error.
 
-With \code{weights}, each fit minimizes the weighted sum of squared residuals.
-A row with zero weight keeps its position in the window and counts toward
-\code{min_obs}. The fit and residual degrees of freedom use only rows with
-positive weights. Weighted \eqn{R^2} follows \code{summary.lm()} for models
-with or without an intercept. Forecasts use the original predictor values.
+Each coefficient row corresponds to the window ending at that row or
+group. All rows in a group share the same fit. A forecast uses the
+preceding row's or group's fit. Rows without a fit have missing coefficients.
 
-For a model with an intercept and predictors, \eqn{R^2} is undefined
-when the response has zero weighted variation. Roundoff can affect
-\eqn{R^2} when this variation is close to zero.
+A zero-weight row keeps its window position and counts toward \code{min_obs}.
+Only positive-weight rows contribute to the fit and residual degrees of freedom.
+A window with coefficients and all weights zero has no forecast.
 
-The formula interface builds the design matrix from all rows. Each window
-uses the same factor contrasts and other formula transformations.
-Weighted formula fits with offsets use a fresh fit for each window.
-This preserves the rounding of the fitted values that
-\code{summary.lm()} uses to compute weighted \eqn{R^2}. Each forecast
-includes the next row's offset. For a model with coefficients, a window
-with all weights zero has no forecast.
+Weighted fits follow \code{\link[stats]{lm}} for formula offsets and for
+centered or uncentered \eqn{R^2}. Roundoff can dominate \eqn{R^2} when
+its denominator is close to zero. Unweighted fits ignore formula offsets
+and always use a centered total sum of squares for \eqn{R^2}.
 
 See \code{vignette("Comparisons", package = "rollRegres")} for further
 examples.

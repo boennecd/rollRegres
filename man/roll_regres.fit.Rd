@@ -20,21 +20,20 @@ roll_regres.fit(
 
 \item{y}{numeric vector of observations of length \code{n}.}
 
-\item{width}{integer with the width of the moving window. Only used if
-\code{do_downdates == TRUE}.}
+\item{width}{integer window width in rows, or in group units with \code{grp}.
+For expanding fits, this sets the initial window width.}
 
 \item{do_compute}{character vector of optional outputs. See Details in
-\code{\link{roll_regres}} for the supported values.}
+\code{\link{roll_regres}}.}
 
-\item{grp}{integer vector to be used if you e.g., want to run the regression
-over weekly blocks of data. See "Details" in \code{\link{roll_regres}}.}
+\item{grp}{an optional sorted integer vector with one group ID per row.
+Rows with the same ID enter and leave the window together.}
 
-\item{do_downdates}{logical which is \code{TRUE} if you want a rolling
-window regressions. Otherwise, an expanding window is used.}
+\item{do_downdates}{logical. Use \code{TRUE} for a rolling window or
+\code{FALSE} to expand the window from the start of the data.}
 
-\item{min_obs}{positive integer with minimum number of observation that are
-required in a window. Useful if there are gaps in \code{grp} or unequal
-number of observations for each \code{grp}.}
+\item{min_obs}{minimum number of rows in a rolling window. The default
+is twice the number of design matrix columns.}
 
 \item{weights}{an optional numeric vector with one finite, nonnegative
 weight per observation. The formula interface evaluates it in \code{data},
@@ -44,23 +43,18 @@ as in \code{\link[stats]{lm}}.}
 Same as \code{\link{roll_regres}}.
 }
 \description{
-Function with a few validations before calling C++ code.
+Fit the windows described in \code{\link{roll_regres}}
+using a supplied design matrix and response.
 }
 \details{
-The fitter uses the LINPACK routine \code{dqrdc} to compute an unpivoted
-Householder QR decomposition of the first window. It uses \code{dqrsl}
-to apply the orthogonal transformation to the response. For subsequent
-windows, it uses \code{dchud} to add rows and \code{dchdd} to remove rows.
-For unweighted fits, the fitter requires full column rank and at least as
-many rows as coefficients in each fitted window.
-For weighted fits, the fitter uses \code{\link[stats]{lm.wfit}} when the
-weighted design may lack full column rank or the fit has no residual
-degrees of freedom. After a weighted update, the fitter can rebuild the
-QR decomposition when the residual norm is small relative to the fitted
-response.
-It uses the intercept information from \code{\link[stats]{model.matrix}}.
-For a plain matrix, the fitter detects an intercept when its first column
-contains only ones.
+For weighted \eqn{R^2}, a matrix from \code{\link[stats]{model.matrix}}
+identifies its intercept through the first column's \code{assign} value.
+For a plain matrix, put the all-ones intercept column first to request
+centered weighted \eqn{R^2}. Otherwise the fitter uses uncentered weighted
+\eqn{R^2}.
+
+Unweighted fits require full column rank in each fitted window.
+See \code{\link{roll_regres}} for window alignment and optional outputs.
 }
 \examples{
 # simulate data
@@ -74,10 +68,6 @@ y <- drop(X \%*\% c(1, -1, 1)) + rnorm(n)
 out <- roll_regres.fit(x = X, y = y, width = 45L)
 tail(out$coefs)
 
-}
-\references{
-Golub, G. H., & Van Loan, C. F. (2013). Matrix computations (4rd ed.).
-JHU Press. See chapter 5 and section 6.5.
 }
 \seealso{
 \code{\link{roll_regres}} for method similar to \code{\link[stats]{lm}}.

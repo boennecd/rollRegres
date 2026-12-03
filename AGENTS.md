@@ -16,3 +16,10 @@ Use `stats::lm.fit()` as a reference for low-level unweighted fits. When
 testing nearly collinear predictors, verify full column rank in each reference
 fit. Check the first window separately from subsequent windows to distinguish
 initialization errors from update or downdate errors.
+
+# Documentation
+
+Use `stats::lm()` as the reference for model behavior. Document how the
+package selects windows, aligns outputs, and differs from `stats::lm()`.
+Link to `stats::lm()` for shared statistical definitions. Include implementation
+details when they affect how callers use or interpret a result.

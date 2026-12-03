@@ -1,23 +1,22 @@
 #' @title Fitting Rolling and Expanding Linear Models
-#' @description Method for fast rolling and expanding regression models. I.e.,
-#' linear models estimated over a moving window or expanding window of data.
-#' The function assumes that data is ordered.
+#' @description Fit a linear model to each rolling or expanding window of
+#' ordered observations. Use \code{\link[stats]{lm}} as the reference fit
+#' on each window's rows of the design matrix.
 #'
-#' @param formula as \code{formula} in \code{\link[stats]{lm}}.
-#' @param data an optional \code{data.frame} containing the variables in the model.
-#' @param contrasts list passed to \code{\link[stats:model.matrix]{model.matrix.default}}s
-#' \code{contrasts.arg} argument.
-#' @param width integer with the width of the moving window. Only used if
-#' \code{do_downdates == TRUE}.
+#' @param formula a model formula as in \code{\link[stats]{lm}}.
+#' @param data an optional data frame containing the model variables.
+#' @param contrasts an optional list for the \code{contrasts.arg} argument of
+#' \code{\link[stats]{model.matrix}}.
+#' @param width integer window width in rows, or in group units with \code{grp}.
+#' For expanding fits, this sets the initial window width.
 #' @param do_compute character vector of optional outputs. See Details in
-#' \code{\link{roll_regres}} for the supported values.
-#' @param grp integer vector to be used if you e.g., want to run the regression
-#' over weekly blocks of data. See "Details" in \code{\link{roll_regres}}.
-#' @param do_downdates logical which is \code{TRUE} if you want a rolling
-#' window regressions. Otherwise, an expanding window is used.
-#' @param min_obs positive integer with minimum number of observation that are
-#' required in a window. Useful if there are gaps in \code{grp} or unequal
-#' number of observations for each \code{grp}.
+#' \code{\link{roll_regres}}.
+#' @param grp an optional sorted integer vector with one group ID per row.
+#' Rows with the same ID enter and leave the window together.
+#' @param do_downdates logical. Use \code{TRUE} for a rolling window or
+#' \code{FALSE} to expand the window from the start of the data.
+#' @param min_obs minimum number of rows in a rolling window. The default
+#' is twice the number of design matrix columns.
 #' @param weights an optional numeric vector with one finite, nonnegative
 #' weight per observation. The formula interface evaluates it in \code{data},
 #' as in \code{\link[stats]{lm}}.
@@ -31,29 +30,22 @@
 #'   \item{\code{"vcov"}}{Coefficient covariance matrices.}
 #' }
 #'
-#' \code{grp} is a sorted integer vector if you want to make "block" updates.
-#' E.g., \code{grp} could be an integer vector with the week number. The
-#' \code{width} argument is relative to the \code{grp} argument if the
-#' \code{grp} argument is not \code{NULL}. The indices of \code{grp} should
-#' match with the other data objects.
+#' The formula interface builds the design matrix once. All windows use the
+#' same factor contrasts and formula transformations. Missing model values
+#' cause an error.
 #'
-#' With \code{weights}, each fit minimizes the weighted sum of squared residuals.
-#' A row with zero weight keeps its position in the window and counts toward
-#' \code{min_obs}. The fit and residual degrees of freedom use only rows with
-#' positive weights. Weighted \eqn{R^2} follows \code{summary.lm()} for models
-#' with or without an intercept. Forecasts use the original predictor values.
+#' Each coefficient row corresponds to the window ending at that row or
+#' group. All rows in a group share the same fit. A forecast uses the
+#' preceding row's or group's fit. Rows without a fit have missing coefficients.
 #'
-#' For a model with an intercept and predictors, \eqn{R^2} is undefined
-#' when the response has zero weighted variation. Roundoff can affect
-#' \eqn{R^2} when this variation is close to zero.
+#' A zero-weight row keeps its window position and counts toward \code{min_obs}.
+#' Only positive-weight rows contribute to the fit and residual degrees of freedom.
+#' A window with coefficients and all weights zero has no forecast.
 #'
-#' The formula interface builds the design matrix from all rows. Each window
-#' uses the same factor contrasts and other formula transformations.
-#' Weighted formula fits with offsets use a fresh fit for each window.
-#' This preserves the rounding of the fitted values that
-#' \code{summary.lm()} uses to compute weighted \eqn{R^2}. Each forecast
-#' includes the next row's offset. For a model with coefficients, a window
-#' with all weights zero has no forecast.
+#' Weighted fits follow \code{\link[stats]{lm}} for formula offsets and for
+#' centered or uncentered \eqn{R^2}. Roundoff can dominate \eqn{R^2} when
+#' its denominator is close to zero. Unweighted fits ignore formula offsets
+#' and always use a centered total sum of squares for \eqn{R^2}.
 #'
 #' See \code{vignette("Comparisons", package = "rollRegres")} for further
 #' examples.
@@ -137,31 +129,22 @@ roll_regres <- function(
 }
 
 #' @title Fitter Function for Rolling and Expanding Linear Models
-#' @description Function with a few validations before calling C++ code.
+#' @description Fit the windows described in \code{\link{roll_regres}}
+#' using a supplied design matrix and response.
 #'
 #' @inheritParams roll_regres
 #' @param x design matrix of dimension \code{n * p}.
 #' @param y numeric vector of observations of length \code{n}.
 #'
 #' @details
-#' The fitter uses the LINPACK routine \code{dqrdc} to compute an unpivoted
-#' Householder QR decomposition of the first window. It uses \code{dqrsl}
-#' to apply the orthogonal transformation to the response. For subsequent
-#' windows, it uses \code{dchud} to add rows and \code{dchdd} to remove rows.
-#' For unweighted fits, the fitter requires full column rank and at least as
-#' many rows as coefficients in each fitted window.
-#' For weighted fits, the fitter uses \code{\link[stats]{lm.wfit}} when the
-#' weighted design may lack full column rank or the fit has no residual
-#' degrees of freedom. After a weighted update, the fitter can rebuild the
-#' QR decomposition when the residual norm is small relative to the fitted
-#' response.
-#' It uses the intercept information from \code{\link[stats]{model.matrix}}.
-#' For a plain matrix, the fitter detects an intercept when its first column
-#' contains only ones.
+#' For weighted \eqn{R^2}, a matrix from \code{\link[stats]{model.matrix}}
+#' identifies its intercept through the first column's \code{assign} value.
+#' For a plain matrix, put the all-ones intercept column first to request
+#' centered weighted \eqn{R^2}. Otherwise the fitter uses uncentered weighted
+#' \eqn{R^2}.
 #'
-#' @references
-#' Golub, G. H., & Van Loan, C. F. (2013). Matrix computations (4rd ed.).
-#' JHU Press. See chapter 5 and section 6.5.
+#' Unweighted fits require full column rank in each fitted window.
+#' See \code{\link{roll_regres}} for window alignment and optional outputs.
 #'
 #' @return
 #' Same as \code{\link{roll_regres}}.
