@@ -283,3 +283,14 @@ test_that(desc = "weighted covariance follows the QR pivot when a middle column 
     expect_weighted_window(fit = fit, row = end, reference = reference)
   }
 })
+
+test_that(desc = "forecast-only rows use their original design without scaling", code = {
+  dat <- data.frame(x = c(1:4, 1e280), y = c(1, 3, 7, 5, 1e280),
+                    w = c(1, 1, 1, 1, 1e120))
+  grp <- c(1L, 1L, 2L, 2L, 5L)
+  fit <- roll_regres(formula = y ~ x, data = dat, weights = w, width = 2L,
+                     grp = grp, min_obs = 4L, do_compute = "1_step_forecasts")
+  reference <- lm(formula = y ~ x, data = dat[1:4, ], weights = w)
+  expect_equal(object = fit$one_step_forecasts[5L],
+               expected = predict(object = reference, newdata = dat[5L, ]))
+})

@@ -223,11 +223,11 @@ class roll_cpp_worker {
 public:
   roll_cpp_worker(const arma::mat &X, const arma::vec &Y,
                   const arma::rowvec &sqrt_weights,
-                  const std::vector<std::size_t> &positive_counts)
-    : X_T(X.t()), Y(Y), positive_counts(positive_counts), n(X.n_rows), p(X.n_cols)
+                  const std::vector<std::size_t> &positive_counts, std::size_t fit_end)
+    : X_T(X.head_rows(fit_end).t()), Y(Y), positive_counts(positive_counts), n(fit_end), p(X.n_cols)
   {
     if(p > 0 && !sqrt_weights.empty()){
-      for(std::size_t i = 0; i < X.n_rows; ++i){
+      for(std::size_t i = 0; i < fit_end; ++i){
         if(sqrt_weights[i] == 0.)
           X_T.col(i).zeros();
         else
@@ -409,6 +409,9 @@ Rcpp::List roll_cpp(
     const bool intercept = false,
     Rcpp::Nullable<Rcpp::NumericVector> offset = R_NilValue, const int fit_rows = -1){
   const std::size_t n = X.n_rows, p = X.n_cols, too_low = p * 2L;
+  const std::size_t fit_end = fit_rows < 0 ? n : static_cast<std::size_t>(fit_rows);
+  if(fit_end == 0 || fit_end > n)
+    Rcpp::stop("Invalid number of rows for fitting.");
   const bool weighted = weights.isNotNull();
   const bool has_offset = weighted && offset.isNotNull();
   const bool compute_residual_norm =
@@ -421,17 +424,17 @@ Rcpp::List roll_cpp(
     w = Rcpp::NumericVector(weights.get());
     if(static_cast<std::size_t>(w.size()) != n)
       Rcpp::stop("Supply one weight for each row.");
-    positive_counts.resize(n + 1);
-    for(std::size_t i = 0; i < n; ++i)
+    positive_counts.resize(fit_end + 1);
+    for(std::size_t i = 0; i < fit_end; ++i)
       positive_counts[i + 1] = positive_counts[i] + (w[i] > 0.);
     if(has_offset){
       offsets = Rcpp::NumericVector(offset.get());
       if(static_cast<std::size_t>(offsets.size()) != n)
         Rcpp::stop("Supply one offset for each row.");
     } else {
-      sqrt_weights.set_size(n);
-      weighted_y.set_size(n);
-      for(std::size_t i = 0; i < n; ++i){
+      sqrt_weights.set_size(fit_end);
+      weighted_y.set_size(fit_end);
+      for(std::size_t i = 0; i < fit_end; ++i){
         sqrt_weights[i] = std::sqrt(w[i]);
         weighted_y[i] = sqrt_weights[i] * Y[i];
       }
@@ -470,9 +473,6 @@ Rcpp::List roll_cpp(
   double y_bar = 0., ss_tot = 0.;
   unsigned int t = 0L;
 
-  const std::size_t fit_end = fit_rows < 0 ? n : static_cast<std::size_t>(fit_rows);
-  if(fit_end == 0 || fit_end > n)
-    Rcpp::stop("Invalid number of rows for fitting.");
   roll_cpp_indices idxs(fit_end, window, use_grp ? &grp : nullptr, use_min_obs, min_obs);
 
   std::size_t this_grp_start = -1L;
@@ -527,7 +527,7 @@ Rcpp::List roll_cpp(
     if(!weighted || (!has_offset && positive_count > p && p > 0)){
       if(!worker)
         worker.reset(new roll_cpp_worker(X, weighted ? weighted_y : Y, sqrt_weights,
-                                         positive_counts));
+                                         positive_counts, fit_end));
       if(!use_rolling_fit)
         worker->factor_window(start, end);
       else {
