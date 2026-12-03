@@ -5,7 +5,7 @@ expect_weighted_window <- function(fit, row, reference) {
 
   expect_equal(object = coef(object = fit)[row, ], expected = coef(object = reference),
                tolerance = 1e-11)
-  expect_equal(object = vcov(object = fit)[, , row], expected = vcov(object = reference),
+  expect_equal(object = vcov(object = fit)[, , row], expected = vcov(object = info),
                tolerance = 1e-11)
   expect_equal(object = vcov(object = fit, se = TRUE)[row, ], expected = se,
                tolerance = 1e-11)
@@ -246,4 +246,14 @@ test_that(desc = "residual variance follows lm for nearly exact weighted fits", 
                    tolerance = 1e-11)
     }
   }
+})
+
+test_that(desc = "native QR rebuild omits zero-weight rows from a nearly exact fit", code = {
+  i <- seq_len(length.out = 9L)
+  dat <- data.frame(x = i, y = 1e12 + 1e12 * i + cos(x = i) * 0.01,
+                    w = c(5, 1, 1, 0, 1, 1, 1, 0, 2))
+  fit <- roll_regres(formula = y ~ x, data = dat, weights = w, width = 6L,
+                     do_compute = c("sigmas", "vcov", "r.squareds"))
+  reference <- lm(formula = y ~ x, data = dat[4:9, ], weights = w)
+  expect_weighted_window(fit = fit, row = 9L, reference = reference)
 })

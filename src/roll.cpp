@@ -195,6 +195,7 @@ class roll_cpp_worker {
 
   arma::mat X_T;
   const arma::vec &Y;
+  const std::vector<std::size_t> &positive_counts;
   const int n, p;
 
   dptr
@@ -221,8 +222,9 @@ class roll_cpp_worker {
 
 public:
   roll_cpp_worker(const arma::mat &X, const arma::vec &Y,
-                  const arma::rowvec &sqrt_weights)
-    : X_T(X.t()), Y(Y), n(X.n_rows), p(X.n_cols)
+                  const arma::rowvec &sqrt_weights,
+                  const std::vector<std::size_t> &positive_counts)
+    : X_T(X.t()), Y(Y), positive_counts(positive_counts), n(X.n_rows), p(X.n_cols)
   {
     if(p > 0 && !sqrt_weights.empty()){
       for(std::size_t i = 0; i < X.n_rows; ++i){
@@ -238,9 +240,24 @@ public:
 
   void factor_window(const std::size_t start, const std::size_t end) {
     check_start_end(start, end);
-    arma::mat qr = X_T.cols(start, end - 1).t();
-    arma::vec qty = Y.subvec(start, end - 1);
-    const int rows = end - start;
+    const int window_rows = end - start;
+    const int rows = positive_counts.empty() ? window_rows :
+      positive_counts[end] - positive_counts[start];
+    arma::mat qr;
+    arma::vec qty;
+    if(rows == window_rows){
+      qr = X_T.cols(start, end - 1).t();
+      qty = Y.subvec(start, end - 1);
+    } else {
+      // Match lm.wfit's row selection before applying the Householder reflections.
+      arma::uvec positive_rows(rows);
+      std::size_t j = 0;
+      for(std::size_t i = start; i < end; ++i)
+        if(positive_counts[i + 1] > positive_counts[i])
+          positive_rows[j++] = i;
+      qr = X_T.cols(positive_rows).t();
+      qty = Y.elem(positive_rows);
+    }
     if(p > 0){
       factor_first_window(qr.memptr(), rows, p, qty.memptr(), c.get());
       for(int j = 0; j < p; ++j)
@@ -520,7 +537,8 @@ Rcpp::List roll_cpp(
 
     if(!weighted || (!has_offset && positive_count > p && p > 0)){
       if(!worker)
-        worker.reset(new roll_cpp_worker(X, weighted ? weighted_y : Y, sqrt_weights));
+        worker.reset(new roll_cpp_worker(X, weighted ? weighted_y : Y, sqrt_weights,
+                                         positive_counts));
       if(!use_rolling_fit)
         worker->factor_window(start, end);
       else {
