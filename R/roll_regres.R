@@ -36,11 +36,17 @@
 #'
 #' Each coefficient row corresponds to the window ending at that row or
 #' group. All rows in a group share the same fit. A forecast uses the
-#' preceding row's or group's fit. Rows without a fit have missing coefficients.
+#' preceding observed row's or group's fit. In unweighted fits, a gap in
+#' group IDs can leave the next group's forecasts missing even when the
+#' preceding group has a fit. Rows without a fit have missing coefficients.
+#' If no rolling window meets \code{min_obs}, the fitter warns and returns
+#' \code{NULL}.
 #'
 #' A zero-weight row keeps its window position and counts toward \code{min_obs}.
 #' Only positive-weight rows contribute to the fit and residual degrees of freedom.
-#' A window with coefficients and all weights zero has no forecast.
+#' If the model has predictors or an intercept, a window with all weights
+#' zero has no forecast. Weighted forecasts omit aliased coefficients and can
+#' return a value for a new row whose prediction is not estimable.
 #'
 #' Weighted fits follow \code{\link[stats]{lm}} for formula offsets and for
 #' centered or uncentered \eqn{R^2}. Roundoff can dominate \eqn{R^2} when
