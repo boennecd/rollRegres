@@ -489,6 +489,7 @@ Rcpp::List roll_cpp(
                                   " rows for " + std::to_string(p) + " coefficients");
 
     const bool unweighted_r_squared = do_compute_R_sqs && !weighted;
+    bool refresh_total = is_first;
     if(is_first){
       if(use_grp){
         /* need to find `this_grp_start` */
@@ -501,10 +502,6 @@ Rcpp::List roll_cpp(
         this_grp_start = idxs.end() - 1L;
 
       is_first = false;
-
-      if(unweighted_r_squared)
-        while(t < sample_size)
-          update_sse(Y[t], ss_tot, t, y_bar);
 
     } else {
       this_grp_start = old_end;
@@ -529,6 +526,7 @@ Rcpp::List roll_cpp(
         worker->update(old_end, end);
         if(old_start < start && !worker->downdate(old_start, start)){
           worker->factor_window(start, end);
+          refresh_total = true;
           if(!weighted && !worker->has_full_rank(1e-7))
             throw std::runtime_error("Unweighted window is rank deficient after downdate.");
         } else if(compute_residual_norm)
@@ -537,6 +535,14 @@ Rcpp::List roll_cpp(
       use_rolling_fit = !weighted || worker->has_full_rank(1e-6);
     } else
       use_rolling_fit = false;
+
+    if(unweighted_r_squared && refresh_total){
+      // A fresh start also needs the response mean and total sum of squares.
+      y_bar = ss_tot = 0.;
+      t = 0;
+      for(std::size_t k = start; k < end; ++k)
+        update_sse(Y[k], ss_tot, t, y_bar);
+    }
 
     double *coefficients = out.begin() + this_grp_start * p;
     double *covariance = covariance_size ?

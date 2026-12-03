@@ -258,16 +258,17 @@ test_that(desc = "the formula interface accepts full-rank square windows", code 
 })
 
 test_that(desc = "unweighted rolling fits recover when a dominant observation leaves", code = {
-  y <- c(9, 8, 7, 5, 2, 1, 3)
+  y <- c(1e16, 8, 7, 5, 2, 1, 3)
   for(dominant in c(1e12, 1e16)){
     x <- cbind(1, x = c(dominant, 1:6))
     fit <- roll_regres.fit(x = x, y = y, width = 4L,
-                           do_compute = c("sigmas", "vcov", "1_step_forecasts"))
+                           do_compute = c("sigmas", "vcov", "r.squareds", "1_step_forecasts"))
     for(end in 5:7){
       rows <- (end - 3L):end
       reference <- lm(formula = y ~ x, data = data.frame(y = y[rows], x = x[rows, 2L]))
       expect_equal(object = unname(obj = fit$coefs[end, ]),
                    expected = unname(obj = coef(object = reference)))
+      expect_equal(object = fit$r.squareds[end], expected = summary(object = reference)$r.squared)
       expect_equal(object = fit$sigmas[end], expected = sigma(object = reference))
       expect_equal(object = unname(obj = vcov(object = fit)[, , end]),
                    expected = unname(obj = vcov(object = reference)))
