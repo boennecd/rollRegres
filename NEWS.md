@@ -1,3 +1,17 @@
+# rollRegres 0.1.7
+
+* Use `weights` in either fit interface to fit weighted least squares.
+  Weighted fits follow `stats::lm()` for coefficients, residual standard
+  deviations, R-squared, covariance, and standard errors. Forecasts use the
+  original predictor values.
+* Zero-weight observations keep their window positions and count toward
+  `min_obs`. Only positive-weight observations contribute to a weighted fit.
+* Grouped forecasts use the preceding observed group's fit across gaps in
+  group IDs.
+* Rolling fits rebuild the QR factorization when removing a high-leverage
+  observation makes the downdate unreliable. This also applies to unweighted
+  fits.
+
 # rollRegres 0.1.6
 
 * Use `do_compute = "vcov"` to compute coefficient covariance matrices for
