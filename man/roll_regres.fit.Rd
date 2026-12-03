@@ -55,8 +55,9 @@ For unweighted fits, the fitter requires full column rank and at least as
 many rows as coefficients in each fitted window.
 For weighted fits, the fitter uses \code{\link[stats]{lm.wfit}} when the
 weighted design may lack full column rank or the fit has no residual
-degrees of freedom. It also uses a fresh fit when the residuals are
-small relative to the response.
+degrees of freedom. After a weighted update, the fitter can rebuild the
+QR decomposition when the residual norm is small relative to the fitted
+response.
 It uses the intercept information from \code{\link[stats]{model.matrix}}.
 For a plain matrix, the fitter detects an intercept when its first column
 contains only ones.

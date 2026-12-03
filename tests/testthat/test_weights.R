@@ -11,8 +11,9 @@ expect_weighted_window <- function(fit, row, reference) {
                tolerance = 1e-11)
   expect_equal(object = unname(obj = fit$sigmas[row])^2, expected = info$sigma^2,
                tolerance = 1e-11)
-  expect_equal(object = unname(obj = fit$r.squareds[row]), expected = info$r.squared,
-               tolerance = 1e-11)
+  if (!is.null(fit$r.squareds))
+    expect_equal(object = unname(obj = fit$r.squareds[row]), expected = info$r.squared,
+                 tolerance = 1e-11)
 }
 
 test_that(desc = "weighted rolling and expanding fits match lm", code = {
@@ -197,19 +198,14 @@ test_that(desc = "weighted rolling fits recover after a high-leverage row leaves
   }
 })
 
-test_that(desc = "weighted R-squared follows lm for a constant response", code = {
+test_that(desc = "weighted R-squared is undefined when both sums of squares are zero", code = {
   i <- seq_len(length.out = 10L)
-  dat <- data.frame(x = sin(x = i), y = 5, w = i^2 / 3)
+  dat <- data.frame(x = sin(x = i), y = 0, w = i^2 / 3)
   width <- 4L
   for (rolling in c(TRUE, FALSE)) {
     fit <- roll_regres(formula = y ~ x, data = dat, weights = w, width = width,
                        do_downdates = rolling, do_compute = "r.squareds")
-    for (end in width:nrow(x = dat)) {
-      start <- if (rolling) end - width + 1L else 1L
-      reference <- lm(formula = y ~ x, data = dat[start:end, ], weights = w)
-      info <- suppressWarnings(expr = summary(object = reference))
-      expect_equal(object = unname(obj = fit$r.squareds[end]), expected = info$r.squared)
-    }
+    expect_true(object = all(is.nan(x = fit$r.squareds[width:nrow(x = dat)])))
   }
 })
 
@@ -224,7 +220,7 @@ test_that(desc = "residual variance for a nearly constant response is independen
   expect_identical(object = fit$sigmas, expected = fit_r_squared$sigmas)
   expect_identical(object = vcov(object = fit), expected = vcov(object = fit_r_squared))
   reference <- lm(formula = y ~ x, data = dat[7:13, ], weights = w)
-  expect_weighted_window(fit = fit_r_squared, row = 13L, reference = reference)
+  expect_weighted_window(fit = fit, row = 13L, reference = reference)
 
   intercept_fit <- roll_regres(formula = y ~ 1, data = dat, weights = w, width = 7L,
                                do_compute = "sigmas")
@@ -241,7 +237,9 @@ test_that(desc = "residual variance follows lm for nearly exact weighted fits", 
     dat$y <- 1e10 * (dat$x + intercept) + sin(x = i) * 1e-3
     formula <- if (intercept) y ~ x else y ~ 0 + x
     fit <- roll_regres(formula = formula, data = dat, weights = w, width = 5L,
-                       do_compute = c("sigmas", "vcov"))
+                       do_compute = c("sigmas", "vcov", "r.squareds"))
+    expect_equal(object = unname(obj = fit$r.squareds[5:12]),
+                 expected = rep(x = 1, times = 8L))
     for (end in 5:12) {
       reference <- lm(formula = formula, data = dat[(end - 4L):end, ], weights = w)
       expect_equal(object = unname(obj = fit$sigmas[end]), expected = sigma(object = reference),

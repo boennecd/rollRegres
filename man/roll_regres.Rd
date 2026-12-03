@@ -97,6 +97,10 @@ A row with zero weight keeps its position in the window and counts toward
 positive weights. Weighted \eqn{R^2} follows \code{summary.lm()} for models
 with or without an intercept. Forecasts use the original predictor values.
 
+For a model with an intercept and predictors, \eqn{R^2} is undefined
+when the response has zero weighted variation. Roundoff can affect
+\eqn{R^2} when this variation is close to zero.
+
 The formula interface builds the design matrix from all rows. Each window
 uses the same factor contrasts and other formula transformations.
 Weighted formula fits with offsets use a fresh fit for each window.

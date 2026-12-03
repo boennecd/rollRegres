@@ -348,12 +348,15 @@ public:
       }
   }
 
-  void recover_residual_norm(const std::size_t start, const std::size_t end) {
+  void recover_residual_norm(const std::size_t start, const std::size_t end,
+                             const bool weighted) {
     // A large decrease can amplify roundoff in the sum of squares, even
-    // when the downdate succeeds. Rebuild R and z as well as the norm so
-    // later updates use the recovered fit.
+    // when the downdate succeeds. Roundoff can also dominate a small
+    // residual norm across successive weighted fits.
     constexpr double norm_drop_factor = 64.;
-    if(ss_sqrt < ss_sqrt_scale / norm_drop_factor)
+    constexpr double relative_cutoff_squared = 1e-12;
+    if(ss_sqrt < ss_sqrt_scale / norm_drop_factor ||
+       (weighted && get_ss() < relative_cutoff_squared * fitted_sum_squares(false)))
       factor_window(start, end);
   }
 
@@ -366,13 +369,6 @@ public:
     // With an intercept, Q's first column spans sqrt(weights). Its
     // coordinate accounts for the weighted mean of the fitted values.
     return dot(z.get() + first, z.get() + first, p - first);
-  }
-
-  bool has_small_residuals() const {
-    // Near an exact fit, roundoff from previous windows can dominate the
-    // residual norm. A fresh fit also reproduces lm's centering for R-squared.
-    constexpr double relative_cutoff_squared = 1e-12;
-    return get_ss() < relative_cutoff_squared * fitted_sum_squares(false);
   }
 
   double weighted_r_squared(const bool intercept) const {
@@ -533,10 +529,9 @@ Rcpp::List roll_cpp(
           if(!weighted)
             throw std::runtime_error("'dchdd' failed with code -1");
           worker->factor_window(start, end);
-        }
+        } else if(compute_residual_norm)
+          worker->recover_residual_norm(start, end, weighted);
       }
-      if(compute_residual_norm)
-        worker->recover_residual_norm(start, end);
       use_rolling_fit = !weighted || worker->has_full_rank();
     } else
       use_rolling_fit = false;
@@ -545,9 +540,7 @@ Rcpp::List roll_cpp(
     double *covariance = covariance_size ?
       covariances.begin() + this_grp_start * covariance_size : nullptr;
     double sigma = NA_REAL, r_squared = NA_REAL;
-    const bool use_window_fit = !use_rolling_fit ||
-      (weighted && worker->has_small_residuals());
-    if(!use_window_fit){
+    if(use_rolling_fit){
       worker->set_coef(coefficients);
       if(do_compute_sigmas || covariance){
         const double sigma_squared = positive_count == p ? R_NaN :
