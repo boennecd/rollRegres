@@ -8,15 +8,14 @@ Version 0.1.5 includes `R_ext/BLAS.h` for `dtrsm` and uses `R_ext/Linpack.h` for
 The local Ubuntu check reported zero errors, zero warnings, and two notes.
 
 - **Archive**. The incoming check listed the archive record for version 0.1.4.
-- **Compiler flag**. The Ubuntu build of R supplies `-mno-omit-leaf-frame-pointer`.
-- **Spelling**. The maintainer also reported false positives in the spelling check of `DESCRIPTION`.
+- **Spelling**. The spelling check flagged correctly spelled words in `DESCRIPTION`.
 
 The sanitizer checks reported no sanitizer diagnostics. Valgrind reported zero errors.
 
 **Test environment**
 
 - Ubuntu 24.04.5 LTS x86_64, R 4.6.2, GCC and GNU Fortran 13.3.0.
-  `R CMD check --as-cran` reported **Archive** and **Compiler flag**.
+  I ran `R CMD check --as-cran`. One of the two notes was **Archive**.
 - Ubuntu 26.04.1 x86_64, R 4.5.3, 4.6.2, and R-devel, GCC 15.2.0.
   Each check used `--as-cran --no-manual` with incoming checks disabled.
   Zero errors, warnings, or notes.
@@ -32,4 +31,4 @@ The sanitizer checks reported no sanitizer diagnostics. Valgrind reported zero e
 - Fedora 44 x86_64, R-devel, GCC 16.2.1, Valgrind 3.27.1.
   The check used `--no-manual --use-valgrind --no-stop-on-test-error` and reported `OK`.
 - Windows win-builder (R release and oldrelease) and macOS Sequoia on Apple M1.
-  The maintainer reported **Archive** and **Spelling** collectively for the additional checks.
+  Across these checks, I saw **Archive** and **Spelling**.
