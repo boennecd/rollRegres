@@ -1,5 +1,11 @@
 # rollRegres 0.1.7
 
+* Use `weights` in either fit interface to fit weighted least squares.
+  Weighted fits follow `stats::lm()` for coefficients, residual standard
+  deviations, R-squared, covariance, and standard errors. Forecasts use the
+  original predictor values.
+* Zero-weight observations keep their window positions and count toward
+  `min_obs`. Only positive-weight observations contribute to a weighted fit.
 * Fits honor formula offsets and use uncentered R-squared for models without
   an intercept. Singular windows return aliased coefficients and the next
   window can recover full rank.
