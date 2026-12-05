@@ -9,7 +9,7 @@ meaning across all windows.
 # Numerical tests
 
 Compare new rolling model behavior with a fresh `stats::lm()` fit on each
-complete window.
+complete window. Use the same weights in each reference fit when applicable.
 Treat R-squared as undefined when its denominator is zero.
 R-squared can differ from `stats::lm()` when roundoff dominates that denominator.
 Use `stats::lm.fit()` as a reference for low-level unweighted fits. When

@@ -1,6 +1,6 @@
 ## New version submission
 
-Version 0.1.7 aligns rolling fits with lm for offsets, rank loss, and R-squared.
+Version 0.1.7 adds weighted regression and aligns rolling fits with lm.
 
 CRAN archived rollRegres 0.1.4 on 2023-09-18 for incorrect use of headers.
 The package now includes `R_ext/BLAS.h` directly for `dtrsm` and its Fortran
