@@ -127,8 +127,8 @@ roll_regres <- function(
   if(!is.null(offset) && !is.null(out$one_step_forecasts))
     out$one_step_forecasts <- out$one_step_forecasts + offset
 
-  # add contrasts as an attribuate
-  attr(out, "terms") <- attr(x, "contrasts")
+  if(!is.null(out))
+    attr(out, "terms") <- attr(x, "contrasts")
   out
 }
 
