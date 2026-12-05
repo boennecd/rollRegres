@@ -1,23 +1,22 @@
 #' @title Fitting Rolling and Expanding Linear Models
-#' @description Method for fast rolling and expanding regression models. I.e.,
-#' linear models estimated over a moving window or expanding window of data.
-#' The function assumes that data is ordered.
+#' @description Fit a linear model to each rolling or expanding window of
+#' ordered observations. Use \code{\link[stats]{lm}} as the reference fit
+#' on each window's rows of the design matrix.
 #'
-#' @param formula as \code{formula} in \code{\link[stats]{lm}}.
-#' @param data an optional \code{data.frame} containing the variables in the model.
-#' @param contrasts list passed to \code{\link[stats:model.matrix]{model.matrix.default}}s
-#' \code{contrasts.arg} argument.
-#' @param width integer with the width of the moving window. Only used if
-#' \code{do_downdates == TRUE}.
+#' @param formula a model formula as in \code{\link[stats]{lm}}.
+#' @param data an optional data frame containing the model variables.
+#' @param contrasts an optional list for the \code{contrasts.arg} argument of
+#' \code{\link[stats]{model.matrix}}.
+#' @param width integer window width in rows, or in group units with \code{grp}.
+#' For expanding fits, this sets the initial window width.
 #' @param do_compute character vector of optional outputs. See Details in
-#' \code{\link{roll_regres}} for the supported values.
-#' @param grp integer vector to be used if you e.g., want to run the regression
-#' over weekly blocks of data. See "Details" in \code{\link{roll_regres}}.
-#' @param do_downdates logical which is \code{TRUE} if you want a rolling
-#' window regressions. Otherwise, an expanding window is used.
-#' @param min_obs positive integer with minimum number of observation that are
-#' required in a window. Useful if there are gaps in \code{grp} or unequal
-#' number of observations for each \code{grp}.
+#' \code{\link{roll_regres}}.
+#' @param grp an optional sorted integer vector with one group ID per row.
+#' Rows with the same ID enter and leave the window together.
+#' @param do_downdates logical. Use \code{TRUE} for a rolling window or
+#' \code{FALSE} to expand the window from the start of the data.
+#' @param min_obs minimum number of rows in a rolling window. The default
+#' is twice the number of design matrix columns.
 #'
 #' @details
 #' \code{do_compute} can include any of the following values.
@@ -28,11 +27,21 @@
 #'   \item{\code{"vcov"}}{Coefficient covariance matrices.}
 #' }
 #'
-#' \code{grp} is a sorted integer vector if you want to make "block" updates.
-#' E.g., \code{grp} could be an integer vector with the week number. The
-#' \code{width} argument is relative to the \code{grp} argument if the
-#' \code{grp} argument is not \code{NULL}. The indices of \code{grp} should
-#' match with the other data objects.
+#' The formula interface builds the design matrix once. All windows use the
+#' same factor contrasts and formula transformations. Missing model values
+#' cause an error.
+#'
+#' Each coefficient row corresponds to the window ending at that row or
+#' group. All rows in a group share the same fit. A forecast uses the
+#' preceding observed row's or group's fit, including across gaps in group
+#' IDs. Rows without a fit have missing coefficients.
+#' If no rolling window meets \code{min_obs}, the fitter warns and returns
+#' \code{NULL}.
+#'
+#' Forecasts omit aliased coefficients and can
+#' return a value for a new row whose prediction is not estimable.
+#'
+#' Roundoff can dominate \eqn{R^2} when its denominator is close to zero.
 #'
 #' See \code{vignette("Comparisons", package = "rollRegres")} for further
 #' examples.
@@ -48,8 +57,9 @@
 #' With \code{se = TRUE}, \code{vcov()} returns an \code{n * p} matrix of
 #' standard errors with the same dimnames as the coefficient matrix.
 #' \code{vcov()} requires a fit computed with \code{do_compute = "vcov"}.
-#' Covariance entries are \code{NA} for rows without a fit and \code{NaN} for
-#' fitted windows with zero residual degrees of freedom.
+#' Covariance entries are \code{NA} for rows without a fit or for aliased
+#' coefficients. With zero residual degrees of freedom, the covariance of
+#' estimable coefficients is undefined (\code{NaN}).
 #'
 #' @seealso \code{\link{roll_regres.fit}} for method that avoids the call to
 #' e.g., \code{\link[stats]{model.frame}}.
@@ -81,15 +91,15 @@
 #' vcov(object = out)[, , n]
 #' tail(x = vcov(object = out, se = TRUE))
 #'
-#' @importFrom stats model.frame na.fail
+#' @importFrom stats model.frame model.offset na.fail
 #' @export
 roll_regres <- function(
   formula, data, width, contrasts = NULL, do_compute = character(),
   grp = NULL, do_downdates = TRUE, min_obs = NULL){
   # get model matrix and response
-  cl <- match.call()
   mf <- match.call(expand.dots = FALSE)
-  m <- match(c("formula", "data"), names(mf), 0L)
+  m <- match(x = c("formula", "data"), table = names(x = mf),
+             nomatch = 0L)
   mf <- mf[c(1L, m)]
   mf$drop.unused.levels <- TRUE
   mf$na.action <- quote(na.fail)
@@ -98,37 +108,36 @@ roll_regres <- function(
   tt <- terms(mf)
   x <- model.matrix(tt, mf, contrasts = contrasts)
   y <- model.response(mf)
+  offset <- model.offset(x = mf)
 
   # find results
-  out <- roll_regres.fit(
+  out <- .roll_regres_fit(
     x = x, y = y, width = width, do_compute = do_compute, grp = grp,
-    do_downdates = do_downdates, min_obs = min_obs)
+    do_downdates = do_downdates, min_obs = min_obs, offset = offset)
+  if(!is.null(offset) && !is.null(out$one_step_forecasts))
+    out$one_step_forecasts <- out$one_step_forecasts + offset
 
-  # add contrasts as an attribuate
-  attr(out, "terms") <- attr(x, "contrasts")
+  if(!is.null(out))
+    attr(out, "terms") <- attr(x, "contrasts")
   out
 }
 
 #' @title Fitter Function for Rolling and Expanding Linear Models
-#' @description Function with a few validations before calling C++ code.
+#' @description Fit the windows described in \code{\link{roll_regres}}
+#' using a supplied design matrix and response.
 #'
 #' @inheritParams roll_regres
 #' @param x design matrix of dimension \code{n * p}.
 #' @param y numeric vector of observations of length \code{n}.
 #'
 #' @details
-#' The fitter uses the LINPACK routine \code{dqrdc} to compute an unpivoted
-#' Householder QR decomposition of the first window. It uses \code{dqrsl}
-#' to apply the orthogonal transformation to the response. For subsequent
-#' windows, it uses \code{dchud} to add rows and \code{dchdd} to remove rows.
-#' The fitter assumes that the design matrix has full column rank in each window.
-#' It raises an error if a fitted window has fewer rows than coefficients.
-#' With equal counts, the residual standard deviation and coefficient
-#' covariance matrix are undefined (\code{NaN}).
+#' For \eqn{R^2}, a matrix from \code{\link[stats]{model.matrix}}
+#' identifies its intercept through the first column's \code{assign} value.
+#' For a plain matrix, put the all-ones intercept column first to request
+#' centered \eqn{R^2}. Otherwise the fitter uses uncentered
+#' \eqn{R^2}.
 #'
-#' @references
-#' Golub, G. H., & Van Loan, C. F. (2013). Matrix computations (4rd ed.).
-#' JHU Press. See chapter 5 and section 6.5.
+#' See \code{\link{roll_regres}} for window alignment and optional outputs.
 #'
 #' @return
 #' Same as \code{\link{roll_regres}}.
@@ -149,18 +158,28 @@ roll_regres <- function(
 #'
 #' @importFrom checkmate assert_int assert_matrix assert_numeric
 #' @importFrom checkmate assert_character assert_integer
-#' @importFrom stats complete.cases
 #' @export
 roll_regres.fit <- function(
   x, y, width, do_compute = character(), grp = NULL, do_downdates = TRUE,
   min_obs = NULL){
+  .roll_regres_fit(x = x, y = y, width = width, do_compute = do_compute, grp = grp,
+                   do_downdates = do_downdates, min_obs = min_obs,
+                   offset = NULL)
+}
+
+.roll_regres_fit <- function(x, y, width, do_compute, grp, do_downdates,
+                            min_obs, offset){
   #####
   # checks
   assert_matrix(x, any.missing = FALSE)
   assert_numeric(y, finite = TRUE, any.missing = FALSE, len = nrow(x))
+  assign <- attr(x = x, which = "assign", exact = TRUE)
+  intercept <- ncol(x = x) > 0L &&
+      if(is.null(assign)) all(x[, 1L] == 1) else assign[1L] == 0L
   if(!is.null(grp))
     assert_int(width, upper = nrow(x)) else
-      assert_int(width, lower = max(1L, ncol(x = x)), upper = nrow(x))
+      assert_int(x = width, lower = 1L,
+                 upper = nrow(x = x))
   assert_character(do_compute, any.missing = FALSE)
   if(!all(do_compute %in% c("sigmas", "r.squareds", "1_step_forecasts", "vcov")))
     stop(sQuote(do_compute), " contains elements which are not implemented")
@@ -196,7 +215,8 @@ roll_regres.fit <- function(
     do_compute_sigmas   = do_compute_sigmas,
     do_compute_R_sqs    = do_compute_R_sqs,
     do_1_step_forecasts = do_1_step_forecasts,
-    do_compute_vcov     = "vcov" %in% do_compute)
+    do_compute_vcov     = "vcov" %in% do_compute,
+    intercept = intercept, offset = quote(offset))
   cl <- as.call(cl)
 
   #####
@@ -221,9 +241,13 @@ roll_regres.fit <- function(
     return(.set_names(eval(cl, environment()), dimnames(x)))
   }
 
-  if(do_1_step_forecasts)
-    warning(sQuote("1_step_forecasts"), " not implemented with large gaps in",
-            " ", sQuote("grp"), ". The results do not contain all values")
+  # Include the next observed group for prediction after the last fit.
+  forecast_stops <- chunks$grp_idx_stop
+  if(do_1_step_forecasts){
+    ends <- which(x = c(diff(x = grp) != 0L, TRUE))
+    groups <- match(x = forecast_stops, table = ends)
+    forecast_stops <- ends[pmin(groups + 1L, length(x = ends))]
+  }
 
   # compute for each chunk
   use_min_obs <- logical(length(chunks$grp_idx_start))
@@ -235,30 +259,35 @@ roll_regres.fit <- function(
     use_min_obs[-1] <- TRUE
   use_min_obs[1] <- grp[chunks$has_value_start[1]] - grp[1L] >= width
   out <- mapply(function(grp_idx_start, grp_idx_stop, has_value_start,
-                         use_min_obs){
+                         use_min_obs, forecast_stop){
     # compute
-    idx <- grp_idx_start:grp_idx_stop
+    idx <- grp_idx_start:forecast_stop
     cl[c("y", "x", "grp", "min_obs", "use_min_obs")] <- list(
       quote(y[idx]), quote(x[idx, , drop = FALSE]), quote(grp[idx]),
       min_obs, use_min_obs)
+    cl$offset <- quote(offset[idx])
+    cl$fit_rows <- grp_idx_stop - grp_idx_start + 1L
     o <- eval(cl, environment())
 
-    # check and only keep the rows we need to insert into
+    # Keep the rows by position. A fit can have aliased coefficients.
     idx_out <- has_value_start:grp_idx_stop
-    keep <- complete.cases(o$coefs)
-    stopifnot(sum(keep) >= length(idx_out),
-              all(keep[seq_len(sum(!keep))] == FALSE))
-    keep[seq_len(nrow(o$coefs) - length(idx_out))] <- FALSE
+    keep <- idx_out - grp_idx_start + 1L
+    forecast_idx <- integer()
+    if(do_1_step_forecasts){
+      forecast_idx <- idx[grp[idx] > grp[has_value_start]]
+      o$one_step_forecasts <- o$one_step_forecasts[forecast_idx - grp_idx_start + 1L]
+    }
     o$coefs <- o$coefs[keep, , drop = FALSE]
     if(!is.null(o$vcov))
       o$vcov <- o$vcov[, , keep, drop = FALSE]
-    other <- !names(x = o) %in% c("coefs", "vcov")
+    other <- !names(x = o) %in% c("coefs", "vcov", "one_step_forecasts")
     o[other] <- lapply(o[other], "[", keep)
 
     # return with the index to insert at
-    list(out = o, idx = idx_out)
+    list(out = o, idx = idx_out, forecast_idx = forecast_idx)
   }, grp_idx_stop = chunks$grp_idx_stop, grp_idx_start = chunks$grp_idx_start,
   has_value_start = chunks$has_value_start, use_min_obs = use_min_obs,
+  forecast_stop = forecast_stops,
   SIMPLIFY = FALSE)
 
   # insert values
@@ -278,8 +307,10 @@ roll_regres.fit <- function(
     stop("Invalid type")
   })
 
-  scalar_outputs <- setdiff(x = names(x = res), y = c("coefs", "vcov"))
+  scalar_outputs <- setdiff(x = names(x = res), y = c("coefs", "vcov", "one_step_forecasts"))
   for(z in out){
+    if(do_1_step_forecasts)
+      res$one_step_forecasts[z$forecast_idx] <- z$out$one_step_forecasts
     res$coefs[z$idx, ] <- z$out$coefs
     if(!is.null(res$vcov))
       res$vcov[, , z$idx] <- z$out$vcov
@@ -296,13 +327,15 @@ roll_regres.fit <- function(
 
 .roll_regres.fit <- function(
   y, x, width, do_compute_sigmas, do_compute_R_sqs, do_1_step_forecasts, grp,
-  use_grp, do_downdates, do_compute_vcov, min_obs = 0L, use_min_obs = FALSE){
+  use_grp, do_downdates, do_compute_vcov, intercept, offset,
+  min_obs = 0L, use_min_obs = FALSE, fit_rows = nrow(x = x)){
   roll_cpp(
     Y = y, X = x, window = width, do_compute_R_sqs = do_compute_R_sqs,
     do_compute_sigmas = do_compute_sigmas,
     do_1_step_forecasts = do_1_step_forecasts, grp = grp, use_grp = use_grp,
     do_downdates = do_downdates, min_obs = min_obs, use_min_obs = use_min_obs,
-    do_compute_vcov = do_compute_vcov)
+    do_compute_vcov = do_compute_vcov, intercept = intercept,
+    offset = offset, fit_rows = fit_rows)
 }
 
 .set_names <- function(out, .dimnames){
