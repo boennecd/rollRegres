@@ -1,3 +1,13 @@
+# rollRegres 0.1.7
+
+* Fits honor formula offsets and use uncentered R-squared for models without
+  an intercept. Singular windows return aliased coefficients and the next
+  window can recover full rank.
+* Grouped forecasts use the preceding observed group's fit across gaps in
+  group IDs.
+* Rolling fits rebuild the QR factorization when removing a high-leverage
+  observation makes the downdate unreliable.
+
 # rollRegres 0.1.6
 
 * Use `do_compute = "vcov"` to compute coefficient covariance matrices for

@@ -54,7 +54,7 @@ test_that("`roll_regres.fit` gives the same as `roll_cpp` but with dimnames when
     drop(roll_cpp(
       X = X, Y = y, 20, do_compute_sigmas = FALSE,
       do_compute_R_sqs = TRUE, do_1_step_forecasts = FALSE,
-      grp = 1:nrow(X), use_grp = FALSE, do_downdates = TRUE)$r.squareds),
+      grp = 1:nrow(X), use_grp = FALSE, do_downdates = TRUE, intercept = TRUE)$r.squareds),
     check.attributes = FALSE)
   expect_equal(names(out$r.squareds), row.names(X))
 
@@ -123,15 +123,15 @@ roll_regress_R_for_loop <- function(X, y, width, grp, downdate, min_obs){
     i <- which(grp == g)
     if(length(idx) < min_obs)
       next
-    fit <- lm(y[idx] ~ -1 + X[idx, , drop = FALSE])
+    fit <- if(all(X[, 1L] == 1))
+      lm(y[idx] ~ X[idx, -1L, drop = FALSE]) else
+        lm(y[idx] ~ 0 + X[idx, , drop = FALSE])
     out[i, ] <- sapply(fit$coefficients, rep, times = length(i))
 
     su <- summary(fit)
     sigmas[i] <- su$sigma
 
-    ss1 <- sum((y[idx] - mean(y[idx]))^2)
-    ss2 <- sum(fit$residuals^2)
-    r.squared[i] <- 1 - ss2 / ss1
+    r.squared[i] <- su$r.squared
   }
 
   list(coef = out, sigmas = sigmas, r.squared = r.squared,
@@ -229,7 +229,7 @@ test_that(desc = "nearly collinear windows agree with fresh QR fits", code = {
   }
 })
 
-test_that(desc = "fitted windows need at least one row per coefficient", code = {
+test_that(desc = "short windows return the estimable coefficients", code = {
   i <- seq_len(length.out = 5L)
   x <- cbind(1, i, i^2)
   y <- 2 + i - i^2
@@ -237,11 +237,11 @@ test_that(desc = "fitted windows need at least one row per coefficient", code = 
     roll_regres.fit(x = x, y = y, width = 1L, grp = groups, min_obs = 1L,
                     do_downdates = rolling, do_compute = "sigmas")
   }
-  expect_error(object = fit(groups = c(1L, 1L, 2L, 2L, 2L), rolling = FALSE),
-               regexp = "window has 2 rows for 3 coefficients")
+  first <- suppressWarnings(expr = fit(groups = c(1L, 1L, 2L, 2L, 2L), rolling = FALSE))
+  expect_true(object = is.na(x = first$coefs[2L, 3L]))
   groups <- c(1L, 1L, 1L, 2L, 2L)
-  expect_error(object = fit(groups = groups, rolling = TRUE),
-               regexp = "window has 2 rows for 3 coefficients")
+  last <- suppressWarnings(expr = fit(groups = groups, rolling = TRUE))
+  expect_true(object = is.na(x = last$coefs[5L, 3L]))
   result <- suppressWarnings(expr = fit(groups = groups, rolling = FALSE))
   expect_equal(object = unname(obj = result$coefs[3L, ]), expected = c(2, 1, -1))
   expect_true(object = is.nan(x = result$sigmas[3L]))
@@ -255,4 +255,77 @@ test_that(desc = "the formula interface accepts full-rank square windows", code 
   expect_equal(object = unname(obj = result$coefs[2:5, ]),
                expected = matrix(data = 2, nrow = 4L, ncol = 2L))
   expect_true(object = all(is.nan(x = result$sigmas[2:5])))
+})
+
+test_that(desc = "unweighted rolling fits recover when a dominant observation leaves", code = {
+  y <- c(1e16, 8, 7, 5, 2, 1, 3)
+  for(dominant in c(1e12, 1e16)){
+    x <- cbind(1, x = c(dominant, 1:6))
+    fit <- roll_regres.fit(x = x, y = y, width = 4L,
+                           do_compute = c("sigmas", "vcov", "r.squareds", "1_step_forecasts"))
+    for(end in 5:7){
+      rows <- (end - 3L):end
+      reference <- lm(formula = y ~ x, data = data.frame(y = y[rows], x = x[rows, 2L]))
+      expect_equal(object = unname(obj = fit$coefs[end, ]),
+                   expected = unname(obj = coef(object = reference)))
+      expect_equal(object = fit$r.squareds[end], expected = summary(object = reference)$r.squared)
+      expect_equal(object = fit$sigmas[end], expected = sigma(object = reference))
+      expect_equal(object = unname(obj = vcov(object = fit)[, , end]),
+                   expected = unname(obj = vcov(object = reference)))
+      if(end < 7L)
+        expect_equal(object = fit$one_step_forecasts[end + 1L],
+                     expected = unname(obj = predict(object = reference,
+                                         newdata = data.frame(x = x[end + 1L, 2L]))))
+    }
+  }
+  x <- cbind(1, x = c(1e16, rep(x = 1, times = 6L)))
+  fit <- roll_regres.fit(x = x, y = y, width = 4L)
+  expect_true(object = all(is.na(x = fit$coefs[5:7, 2L])))
+})
+
+test_that(desc = "a singular window regains full rank on the next update", code = {
+  dat <- data.frame(x = c(0, 0, 0, 1, 2, 3), y = c(4, 1, 5, 2, 6, 3))
+  fit <- suppressWarnings(expr = roll_regres(formula = y ~ x, data = dat, width = 3L, min_obs = 3L,
+                     do_compute = c("vcov", "sigmas", "r.squareds", "1_step_forecasts")))
+  for(end in 3:6){
+    reference <- lm(formula = y ~ x, data = dat[(end - 2L):end, ])
+    expect_equal(object = coef(object = fit)[end, ], expected = coef(object = reference))
+    expect_equal(object = vcov(object = fit)[, , end], expected = vcov(object = reference))
+    expect_equal(object = unname(obj = fit$sigmas[end]), expected = sigma(object = reference))
+    expect_equal(object = unname(obj = fit$r.squareds[end]),
+                 expected = summary(object = reference)$r.squared)
+  }
+  expect_equal(object = unname(obj = fit$one_step_forecasts[4L]), expected = mean(x = dat$y[1:3]))
+})
+
+test_that(desc = "formula offsets and R-squared match lm with and without an intercept", code = {
+  dat <- data.frame(x = c(0, 2, 1, 5, 3, 4), y = c(8, 2, 6, 3, 9, 7), off = 1:6)
+  for(formula in list(y ~ x + offset(off), y ~ 0 + x + offset(off))){
+    fit <- roll_regres(formula = formula, data = dat, width = 4L,
+                       do_compute = c("sigmas", "r.squareds", "vcov", "1_step_forecasts"))
+    for(end in 4:6){
+      reference <- lm(formula = formula, data = dat[(end - 3L):end, ])
+      expect_equal(object = as.numeric(x = coef(object = fit)[end, ]),
+                   expected = as.numeric(x = coef(object = reference)))
+      expect_equal(object = as.numeric(x = vcov(object = fit)[, , end]),
+                   expected = as.numeric(x = vcov(object = reference)))
+      expect_equal(object = unname(obj = fit$r.squareds[end]),
+                   expected = summary(object = reference)$r.squared)
+      if(end < 6L)
+        expect_equal(object = unname(obj = fit$one_step_forecasts[end + 1L]),
+                     expected = unname(obj = predict(object = reference, newdata = dat[end + 1L, ])))
+    }
+  }
+})
+
+test_that(desc = "a grouped forecast crosses a gap when the next group has no fit", code = {
+  grp <- rep(x = c(1L, 2L, 3L, 5L, 6L), each = 3L)
+  i <- seq_along(along.with = grp)
+  dat <- data.frame(x = sin(x = i), y = cos(x = i))
+  fit <- roll_regres(formula = y ~ x, data = dat, grp = grp, width = 2L,
+                     min_obs = 6L, do_compute = "1_step_forecasts")
+  reference <- lm(formula = y ~ x, data = dat[grp %in% 2:3, ])
+  expect_true(object = all(is.na(x = coef(object = fit)[grp == 5L, ])))
+  expect_equal(object = fit$one_step_forecasts[grp == 5L],
+               expected = predict(object = reference, newdata = dat[grp == 5L, ]))
 })
