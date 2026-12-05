@@ -329,3 +329,10 @@ test_that(desc = "a grouped forecast crosses a gap when the next group has no fi
   expect_equal(object = fit$one_step_forecasts[grp == 5L],
                expected = predict(object = reference, newdata = dat[grp == 5L, ]))
 })
+
+test_that(desc = "factor contrasts allow a NULL result when no window qualifies", code = {
+  dat <- data.frame(y = 1:6, x = factor(x = 1:6))
+  expect_warning(object = out <- roll_regres(formula = y ~ x, data = dat, width = 2L),
+                 regexp = "No windows")
+  expect_null(object = out)
+})
