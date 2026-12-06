@@ -337,14 +337,15 @@ public:
       }
   }
 
-  void recover_residual_norm(const std::size_t start, const std::size_t end) {
+  void recover_residual_norm(const std::size_t start, const std::size_t end,
+                             const bool need_residual_norm) {
     // A large decrease can amplify roundoff in the sum of squares, even
     // when the downdate succeeds. Roundoff can also dominate a small
     // residual norm across successive fits.
     constexpr double norm_drop_factor = 64.;
     constexpr double relative_cutoff_squared = 1e-12;
     if(ss_sqrt < ss_sqrt_scale / norm_drop_factor ||
-       get_ss() < relative_cutoff_squared * fitted_sum_squares(false))
+       (need_residual_norm && get_ss() < relative_cutoff_squared * fitted_sum_squares(false)))
       factor_window(start, end);
   }
 
@@ -450,6 +451,7 @@ Rcpp::List roll_cpp(
 
   std::unique_ptr<roll_cpp_worker> worker;
   bool use_rolling_fit = false;
+  const bool need_residual_norm = do_compute_sigmas || do_compute_R_sqs || do_compute_vcov;
 
   /* compute values */
   for(std::size_t i = 0; i < fit_end; i = idxs.end()){
@@ -491,7 +493,7 @@ Rcpp::List roll_cpp(
         if(old_start < start && !worker->downdate(old_start, start)){
           worker->factor_window(start, end);
         } else
-          worker->recover_residual_norm(start, end);
+          worker->recover_residual_norm(start, end, need_residual_norm);
       }
       use_rolling_fit = worker->has_full_rank(1e-6);
     } else
