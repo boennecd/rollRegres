@@ -339,3 +339,20 @@ test_that(desc = "factor contrasts allow a NULL result when no window qualifies"
                  regexp = "No windows")
   expect_null(object = out)
 })
+
+test_that(desc = "unweighted coefficients agree with lm with and without optional outputs", code = {
+  i <- seq_len(length.out = 15L)
+  dat <- data.frame(x = sin(x = i), y = i + cos(x = i))
+  width <- 6L
+  for(rolling in c(TRUE, FALSE)){
+    basic <- roll_regres(formula = y ~ x, data = dat, width = width, do_downdates = rolling)
+    full <- roll_regres(formula = y ~ x, data = dat, width = width, do_downdates = rolling,
+                        do_compute = c("vcov", "sigmas", "r.squareds", "1_step_forecasts"))
+    expect_equal(object = coef(object = basic), expected = coef(object = full))
+    for(end in width:nrow(x = dat)){
+      start <- if(rolling) end - width + 1L else 1L
+      reference <- lm(formula = y ~ x, data = dat[start:end, ])
+      expect_equal(object = coef(object = basic)[end, ], expected = coef(object = reference))
+    }
+  }
+})
