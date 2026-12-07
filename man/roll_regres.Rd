@@ -36,7 +36,10 @@ For expanding fits, this sets the initial window width.}
 \item{do_compute}{character vector of optional outputs. See Details in
 \code{\link{roll_regres}}.}
 
-\item{grp}{an optional sorted integer vector with one group ID per row.
+\item{grp}{an optional integer vector with one group ID per input row.
+Order the rows by group ID, from smallest to largest, and repeat the ID
+for each row in the group. For example, \code{c(1L, 1L, 3L)} groups the
+first two rows together and places the third row in group 3.
 Rows with the same ID enter and leave the window together.}
 
 \item{do_downdates}{logical. Use \code{TRUE} for a rolling window or
@@ -71,9 +74,8 @@ coefficients. With zero residual degrees of freedom, the covariance of
 estimable coefficients is undefined (\code{NaN}).
 }
 \description{
-Fit a linear model to each rolling or expanding window of
-ordered observations. Use \code{\link[stats]{lm}} as the reference fit
-on each window's rows of the design matrix.
+Fit a linear model like \code{\link[stats]{lm}} over a rolling
+or expanding window. See Details for differences from \code{lm}.
 }
 \details{
 \code{do_compute} can include any of the following values.
@@ -102,8 +104,6 @@ zero has no forecast.
 
 Forecasts omit aliased coefficients and can
 return a value for a new row whose prediction is not estimable.
-
-Roundoff can dominate \eqn{R^2} when its denominator is close to zero.
 
 See \code{vignette("Comparisons", package = "rollRegres")} for further
 examples.
