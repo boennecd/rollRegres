@@ -332,3 +332,10 @@ test_that(desc = "unit weights reproduce unweighted outputs through rank changes
     expect_equal(object = weighted, expected = ordinary, tolerance = 1e-11)
   }
 })
+
+test_that(desc = "an offset-only forecast needs no weighted response solve", code = {
+  dat <- data.frame(y = rep(x = 1e290, times = 4L), off = 1:4, w = 1e100)
+  fit <- roll_regres(formula = y ~ 0 + offset(off), data = dat, weights = w, width = 3L,
+                     do_compute = "1_step_forecasts")
+  expect_equal(object = unname(obj = fit$one_step_forecasts[4L]), expected = dat$off[4L])
+})

@@ -210,6 +210,8 @@ public:
         else
           X_T.col(i) *= sqrt_weights[i];
       }
+      if(!Y.is_finite())
+        Rcpp::stop("The weighted response must be finite.");
       if(!X_T.is_finite())
         Rcpp::stop("The weighted design must be finite.");
     }
@@ -404,8 +406,6 @@ Rcpp::List roll_cpp(
       const double response = Y[i] - (has_offset ? offsets[i] : 0.);
       weighted_y[i] = w[i] > 0. ? sqrt_weights[i] * response : 0.;
     }
-    if(!weighted_y.is_finite())
-      Rcpp::stop("The weighted response must be finite.");
   }
 
   /* initalize output */
