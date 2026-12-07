@@ -1,15 +1,20 @@
 #include "BLAS_LINPACK.h"
+#include <cstddef>
 #include "R_ext/BLAS.h"
 #include "R_ext/Lapack.h"
 #include "R_ext/Linpack.h"
 
-void dtrsm(
-    const char *side, const char *uplo, const char *transa, const char *diag,
-    const int *m, const int *n, const double *alpha, const double *a,
-    const int *lda, double *b, const int *ldb){
-  return F77_CALL(dtrsm)(
-      side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb
-      FCONE FCONE FCONE FCONE);
+// Use the back substitution from DQRSL, which lm.fit uses for coefficients.
+void solve_coefficients(const double *factor, int p, double *coef){
+  const int stride = 1;
+  for(int j = p - 1; j >= 0; --j){
+    const double *column = factor + static_cast<std::size_t>(j) * p;
+    coef[j] /= column[j];
+    if(j > 0){
+      const double scale = -coef[j];
+      F77_CALL(daxpy)(&j, &scale, column, &stride, coef, &stride);
+    }
+  }
 }
 
 void factor_first_window(double *x, int rows, int cols, double *qty,

@@ -14,13 +14,9 @@ options(width = 80)
 knitr::opts_chunk$set(collapse = TRUE, comment = "#R", error = FALSE)
 ```
 
-This vignette shows comparisons in terms of computation time with other packages. 
-Specifically, we will make comparisons with the 
-`roll` package and `zoo` package. It should be stressed though that the other 
-solutions do additional things than this package does. E.g., there is not 
-performed any rank test in the function in this package. We start by showing 
-the comparisons of computation times and then we show different options.
-Some function definitions are shown at the end.
+This vignette compares the computation time of rolling regressions with
+`rollRegres`, `roll`, and `zoo`. The examples then compare the results for
+expanding windows, grouped observations, and windows with gaps.
 
 # Comparisons
 
@@ -157,9 +153,7 @@ R_func <- function(X, y, width){
     su <- summary(fit)
     sigmas[i] <- su$sigma
 
-    ss1 <- sum((y[idx] - mean(y[idx]))^2)
-    ss2 <- sum(fit$residuals^2)
-    r.squared[i] <- 1 - ss2 / ss1
+    r.squared[i] <- su$r.squared
 
     if(i < n){
       next_i <- i + 1L
@@ -267,9 +261,7 @@ R_func <- function(X, y, width, grp){
     su <- summary(fit)
     sigmas[i] <- su$sigma
 
-    ss1 <- sum((y[idx] - mean(y[idx]))^2)
-    ss2 <- sum(fit$residuals^2)
-    r.squared[i] <- 1 - ss2 / ss1
+    r.squared[i] <- su$r.squared
 
     if(g != max(grp)){
       next_g <- grp[min(which(grp > g))]
@@ -346,9 +338,7 @@ R_func <- function(X, y, width, grp, downdate, min_obs){
     su <- summary(fit)
     sigmas[i] <- su$sigma
 
-    ss1 <- sum((y[idx] - mean(y[idx]))^2)
-    ss2 <- sum(fit$residuals^2)
-    r.squared[i] <- 1 - ss2 / ss1
+    r.squared[i] <- su$r.squared
   }
 
   list(coef = out, sigmas = sigmas, r.squared = r.squared)
