@@ -10,8 +10,6 @@
 #include <array>
 
 static constexpr int i_one = 1L;
-static constexpr double d_one = 1;
-static constexpr char C_L = 'L', C_U = 'U', C_N = 'N';
 
 extern "C" {
   void F77_NAME(dchud)(
@@ -282,9 +280,7 @@ public:
     for(int j = 0; j < p; ++j)
       *(out + j) = z[j];
 
-    dtrsm(
-      &C_L, &C_U, &C_N, &C_N, &p, &i_one, &d_one, R.get(), &p,
-      out, &p);
+    solve_coefficients(R.get(), p, out);
   }
 
   void set_covariance(double *out, const double sigma_squared) const {
