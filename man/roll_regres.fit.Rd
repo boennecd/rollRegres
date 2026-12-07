@@ -25,7 +25,10 @@ For expanding fits, this sets the initial window width.}
 \item{do_compute}{character vector of optional outputs. See Details in
 \code{\link{roll_regres}}.}
 
-\item{grp}{an optional sorted integer vector with one group ID per row.
+\item{grp}{an optional integer vector with one group ID per input row.
+Order the rows by group ID, from smallest to largest, and repeat the ID
+for each row in the group. For example, \code{c(1L, 1L, 3L)} groups the
+first two rows together and places the third row in group 3.
 Rows with the same ID enter and leave the window together.}
 
 \item{do_downdates}{logical. Use \code{TRUE} for a rolling window or
@@ -42,11 +45,9 @@ Fit the windows described in \code{\link{roll_regres}}
 using a supplied design matrix and response.
 }
 \details{
-For \eqn{R^2}, a matrix from \code{\link[stats]{model.matrix}}
-identifies its intercept through the first column's \code{assign} value.
-For a plain matrix, put the all-ones intercept column first to request
-centered \eqn{R^2}. Otherwise the fitter uses uncentered
-\eqn{R^2}.
+For a design from \code{\link[stats]{model.matrix}}, the formula determines
+whether \eqn{R^2} is centered. For a plain matrix, put a column of ones
+first for a model with an intercept. Otherwise, \eqn{R^2} is uncentered.
 
 See \code{\link{roll_regres}} for window alignment and optional outputs.
 }

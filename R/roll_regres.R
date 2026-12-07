@@ -1,7 +1,6 @@
 #' @title Fitting Rolling and Expanding Linear Models
-#' @description Fit a linear model to each rolling or expanding window of
-#' ordered observations. Use \code{\link[stats]{lm}} as the reference fit
-#' on each window's rows of the design matrix.
+#' @description Fit a linear model like \code{\link[stats]{lm}} over a rolling
+#' or expanding window. See Details for differences from \code{lm}.
 #'
 #' @param formula a model formula as in \code{\link[stats]{lm}}.
 #' @param data an optional data frame containing the model variables.
@@ -11,7 +10,10 @@
 #' For expanding fits, this sets the initial window width.
 #' @param do_compute character vector of optional outputs. See Details in
 #' \code{\link{roll_regres}}.
-#' @param grp an optional sorted integer vector with one group ID per row.
+#' @param grp an optional integer vector with one group ID per input row.
+#' Order the rows by group ID, from smallest to largest, and repeat the ID
+#' for each row in the group. For example, \code{c(1L, 1L, 3L)} groups the
+#' first two rows together and places the third row in group 3.
 #' Rows with the same ID enter and leave the window together.
 #' @param do_downdates logical. Use \code{TRUE} for a rolling window or
 #' \code{FALSE} to expand the window from the start of the data.
@@ -40,8 +42,6 @@
 #'
 #' Forecasts omit aliased coefficients and can
 #' return a value for a new row whose prediction is not estimable.
-#'
-#' Roundoff can dominate \eqn{R^2} when its denominator is close to zero.
 #'
 #' See \code{vignette("Comparisons", package = "rollRegres")} for further
 #' examples.
@@ -131,11 +131,9 @@ roll_regres <- function(
 #' @param y numeric vector of observations of length \code{n}.
 #'
 #' @details
-#' For \eqn{R^2}, a matrix from \code{\link[stats]{model.matrix}}
-#' identifies its intercept through the first column's \code{assign} value.
-#' For a plain matrix, put the all-ones intercept column first to request
-#' centered \eqn{R^2}. Otherwise the fitter uses uncentered
-#' \eqn{R^2}.
+#' For a design from \code{\link[stats]{model.matrix}}, the formula determines
+#' whether \eqn{R^2} is centered. For a plain matrix, put a column of ones
+#' first for a model with an intercept. Otherwise, \eqn{R^2} is uncentered.
 #'
 #' See \code{\link{roll_regres}} for window alignment and optional outputs.
 #'
@@ -274,6 +272,7 @@ roll_regres.fit <- function(
     keep <- idx_out - grp_idx_start + 1L
     forecast_idx <- integer()
     if(do_1_step_forecasts){
+      # The first fitted group supplies forecasts for the following group.
       forecast_idx <- idx[grp[idx] > grp[has_value_start]]
       o$one_step_forecasts <- o$one_step_forecasts[forecast_idx - grp_idx_start + 1L]
     }
