@@ -12,7 +12,8 @@ roll_regres.fit(
   grp = NULL,
   do_downdates = TRUE,
   min_obs = NULL,
-  weights = NULL
+  weights = NULL,
+  offset = NULL
 )
 }
 \arguments{
@@ -41,6 +42,9 @@ is twice the number of design matrix columns.}
 \item{weights}{an optional numeric vector with one finite, nonnegative
 weight per observation. The formula interface evaluates it in \code{data},
 as in \code{\link[stats]{lm}}.}
+
+\item{offset}{an optional numeric vector with one fixed offset per row.
+The formula interface adds this vector to any offsets in the formula.}
 }
 \value{
 Same as \code{\link{roll_regres}}.

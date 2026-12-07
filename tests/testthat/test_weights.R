@@ -34,7 +34,7 @@ test_that(desc = "weighted rolling and expanding fits match lm", code = {
       matrix_fit <- roll_regres.fit(x = design, y = dat$y, weights = dat$w,
                                    width = width, do_downdates = rolling,
                                    do_compute = outputs)
-      expect_equal(object = unclass(x = fit), expected = unclass(x = matrix_fit))
+      expect_equal(object = fit[names(fit)], expected = matrix_fit[names(matrix_fit)])
       for (end in width:nrow(x = dat)) {
         start <- if (rolling) end - width + 1L else 1L
         reference <- lm(formula = formula, data = dat[start:end, ], weights = w)

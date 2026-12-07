@@ -1,0 +1,43 @@
+test_that("group selection reproduces forecasts and indexes the prediction matrix", {
+  d <- data.frame(x = seq_len(10L), y = c(1, 4, 2, 5, 3, 8, 4, 7, 6, 9),
+                  a = (1:10) %% 3, b = (1:10) %% 4, w = rep(c(0, 2), 5L))
+  grp <- rep(c(1L, 2L, 3L, 7L, 8L), each = 2L)
+  fit <- roll_regres(formula = y ~ x + offset(a), data = d, offset = b, weights = w,
+                     width = 2L, grp = grp, min_obs = 4L,
+                     do_compute = c("rank", "df.residual", "1_step_forecasts"))
+  pred <- predict(object = fit)
+  ids <- c(2L, 3L, 8L)
+  expect_identical(dimnames(pred), list(row.names(d), as.character(ids)))
+  for (j in seq_along(ids)) {
+    rows <- grp <= ids[j] & grp > ids[j] - 2L
+    ref <- lm(formula = y ~ x + offset(a), data = d[rows, ], weights = w, offset = b)
+    expect_equal(pred[, j], predict(object = ref, newdata = d))
+    expect_equal(unname(fit$rank[grp == ids[j]]), rep(ref$rank, 2L))
+    expect_equal(unname(fit$df.residual[grp == ids[j]]), rep(df.residual(ref), 2L))
+  }
+  prev <- rep(c(NA_integer_, 1L, 2L, 3L, 7L), each = 2L)
+  expect_equal(predict(object = fit, window = prev), fit$one_step_forecasts)
+  expect_equal(predict(object = fit, newdata = d, window = grp),
+               setNames(pred[cbind(seq_len(nrow(d)), match(grp, ids))], row.names(d)))
+})
+
+test_that("formula prediction reuses the fitted basis and factor levels", {
+  d <- data.frame(y = sin(1:14), x = 1:14, f = factor(rep(letters[1:2], 7L)))
+  fit <- roll_regres(formula = y ~ poly(x, 2) + f, data = d, width = 8L,
+                     do_downdates = FALSE)
+  new <- data.frame(x = c(10, 15), f = "b")
+  ref <- lm(formula = y ~ poly(x, 2) + f, data = d, subset = 1:8)
+  expect_equal(predict(object = fit, newdata = new)[, "8"], predict(object = ref, newdata = new))
+  expect_error(predict(object = fit, newdata = transform(new, f = "c")), "new level")
+})
+
+test_that("rank zero windows and skipped endpoints have distinct outputs", {
+  x <- matrix(1, 6L, 1L)
+  fit <- roll_regres.fit(x = x, y = 1:6, width = 3L, weights = c(0, 0, 0, 1, 1, 1),
+                         offset = 1:6, do_compute = c("rank", "df.residual"))
+  expect_identical(fit$rank, c(NA_integer_, NA_integer_, 0L, 1L, 1L, 1L))
+  expect_identical(fit$df.residual, c(NA_integer_, NA_integer_, 0L, 0L, 1L, 2L))
+  expect_true(all(is.na(predict(object = fit)[, "3"])))
+  expect_equal(predict(object = fit, newdata = x, offset = 2:7, window = 1:6),
+               c(NA, NA, NA, 5, 6, 7))
+})
