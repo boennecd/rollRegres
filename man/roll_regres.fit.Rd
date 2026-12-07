@@ -11,7 +11,8 @@ roll_regres.fit(
   do_compute = character(),
   grp = NULL,
   do_downdates = TRUE,
-  min_obs = NULL
+  min_obs = NULL,
+  weights = NULL
 )
 }
 \arguments{
@@ -36,6 +37,10 @@ Rows with the same ID enter and leave the window together.}
 
 \item{min_obs}{minimum number of rows in a rolling window. The default
 is twice the number of design matrix columns.}
+
+\item{weights}{an optional numeric vector with one finite, nonnegative
+weight per observation. The formula interface evaluates it in \code{data},
+as in \code{\link[stats]{lm}}.}
 }
 \value{
 Same as \code{\link{roll_regres}}.

@@ -19,6 +19,9 @@
 #' \code{FALSE} to expand the window from the start of the data.
 #' @param min_obs minimum number of rows in a rolling window. The default
 #' is twice the number of design matrix columns.
+#' @param weights an optional numeric vector with one finite, nonnegative
+#' weight per observation. The formula interface evaluates it in \code{data},
+#' as in \code{\link[stats]{lm}}.
 #'
 #' @details
 #' \code{do_compute} can include any of the following values.
@@ -39,6 +42,10 @@
 #' IDs. Rows without a fit have missing coefficients.
 #' If no rolling window meets \code{min_obs}, the fitter warns and returns
 #' \code{NULL}.
+#'
+#' Zero-weight rows keep their window positions and count toward \code{min_obs}.
+#' If all weights in a window are zero, forecasts from that window are missing
+#' for models with coefficients.
 #'
 #' Forecasts omit aliased coefficients and can
 #' return a value for a new row whose prediction is not estimable.
@@ -85,20 +92,21 @@
 #'  do_compute = c("sigmas", "r.squareds", "1_step_forecasts"))
 #' lapply(out, tail)
 #'
-#' # compute coefficient covariance and standard errors
+#' # compute coefficient covariance and standard errors with weights
+#' df$w <- seq_len(length.out = n)
 #' out <- roll_regres(formula = y ~ X1 + X2, data = df, width = 45L,
-#'                    do_compute = "vcov")
+#'                    weights = w, do_compute = "vcov")
 #' vcov(object = out)[, , n]
 #' tail(x = vcov(object = out, se = TRUE))
 #'
-#' @importFrom stats model.frame model.offset na.fail
+#' @importFrom stats model.frame model.offset model.weights na.fail
 #' @export
 roll_regres <- function(
   formula, data, width, contrasts = NULL, do_compute = character(),
-  grp = NULL, do_downdates = TRUE, min_obs = NULL){
+  grp = NULL, do_downdates = TRUE, min_obs = NULL, weights = NULL){
   # get model matrix and response
   mf <- match.call(expand.dots = FALSE)
-  m <- match(x = c("formula", "data"), table = names(x = mf),
+  m <- match(x = c("formula", "data", "weights"), table = names(x = mf),
              nomatch = 0L)
   mf <- mf[c(1L, m)]
   mf$drop.unused.levels <- TRUE
@@ -108,12 +116,13 @@ roll_regres <- function(
   tt <- terms(mf)
   x <- model.matrix(tt, mf, contrasts = contrasts)
   y <- model.response(mf)
+  w <- model.weights(x = mf)
   offset <- model.offset(x = mf)
 
   # find results
   out <- .roll_regres_fit(
     x = x, y = y, width = width, do_compute = do_compute, grp = grp,
-    do_downdates = do_downdates, min_obs = min_obs, offset = offset)
+    do_downdates = do_downdates, min_obs = min_obs, weights = w, offset = offset)
   if(!is.null(offset) && !is.null(out$one_step_forecasts))
     out$one_step_forecasts <- out$one_step_forecasts + offset
 
@@ -159,18 +168,25 @@ roll_regres <- function(
 #' @export
 roll_regres.fit <- function(
   x, y, width, do_compute = character(), grp = NULL, do_downdates = TRUE,
-  min_obs = NULL){
+  min_obs = NULL, weights = NULL){
   .roll_regres_fit(x = x, y = y, width = width, do_compute = do_compute, grp = grp,
-                   do_downdates = do_downdates, min_obs = min_obs,
+                   do_downdates = do_downdates, min_obs = min_obs, weights = weights,
                    offset = NULL)
 }
 
 .roll_regres_fit <- function(x, y, width, do_compute, grp, do_downdates,
-                            min_obs, offset){
+                            min_obs, weights, offset){
   #####
   # checks
   assert_matrix(x, any.missing = FALSE)
   assert_numeric(y, finite = TRUE, any.missing = FALSE, len = nrow(x))
+  weighted <- !is.null(weights)
+  if(weighted){
+    if(!is.null(dim(x = weights)))
+      stop("Supply 'weights' as a numeric vector.", call. = FALSE)
+    assert_numeric(x = weights, lower = 0, finite = TRUE, any.missing = FALSE,
+                   len = nrow(x = x))
+  }
   assign <- attr(x = x, which = "assign", exact = TRUE)
   intercept <- ncol(x = x) > 0L &&
       if(is.null(assign)) all(x[, 1L] == 1) else assign[1L] == 0L
@@ -214,7 +230,7 @@ roll_regres.fit <- function(
     do_compute_R_sqs    = do_compute_R_sqs,
     do_1_step_forecasts = do_1_step_forecasts,
     do_compute_vcov     = "vcov" %in% do_compute,
-    intercept = intercept, offset = quote(offset))
+    weights = quote(weights), intercept = intercept, offset = quote(offset))
   cl <- as.call(cl)
 
   #####
@@ -263,7 +279,7 @@ roll_regres.fit <- function(
     cl[c("y", "x", "grp", "min_obs", "use_min_obs")] <- list(
       quote(y[idx]), quote(x[idx, , drop = FALSE]), quote(grp[idx]),
       min_obs, use_min_obs)
-    cl$offset <- quote(offset[idx])
+    cl[c("weights", "offset")] <- list(quote(weights[idx]), quote(offset[idx]))
     cl$fit_rows <- grp_idx_stop - grp_idx_start + 1L
     o <- eval(cl, environment())
 
@@ -326,14 +342,14 @@ roll_regres.fit <- function(
 
 .roll_regres.fit <- function(
   y, x, width, do_compute_sigmas, do_compute_R_sqs, do_1_step_forecasts, grp,
-  use_grp, do_downdates, do_compute_vcov, intercept, offset,
+  use_grp, do_downdates, do_compute_vcov, weights, intercept, offset,
   min_obs = 0L, use_min_obs = FALSE, fit_rows = nrow(x = x)){
   roll_cpp(
     Y = y, X = x, window = width, do_compute_R_sqs = do_compute_R_sqs,
     do_compute_sigmas = do_compute_sigmas,
     do_1_step_forecasts = do_1_step_forecasts, grp = grp, use_grp = use_grp,
     do_downdates = do_downdates, min_obs = min_obs, use_min_obs = use_min_obs,
-    do_compute_vcov = do_compute_vcov, intercept = intercept,
+    do_compute_vcov = do_compute_vcov, weights = weights, intercept = intercept,
     offset = offset, fit_rows = fit_rows)
 }
 

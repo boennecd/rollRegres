@@ -172,6 +172,7 @@ class roll_cpp_worker {
 
   arma::mat X_T;
   const arma::vec &Y;
+  const arma::rowvec &sqrt_weights;
   const int n, p;
 
   dptr
@@ -198,15 +199,42 @@ class roll_cpp_worker {
 
 public:
   roll_cpp_worker(const arma::mat &X, const arma::vec &Y,
+                  const arma::rowvec &sqrt_weights,
                   std::size_t fit_end)
-    : X_T(X.head_rows(fit_end).t()), Y(Y), n(fit_end), p(X.n_cols)
-  { }
+    : X_T(X.head_rows(fit_end).t()), Y(Y), sqrt_weights(sqrt_weights), n(fit_end), p(X.n_cols)
+  {
+    if(p > 0 && !sqrt_weights.empty()){
+      for(std::size_t i = 0; i < fit_end; ++i){
+        if(sqrt_weights[i] == 0.)
+          X_T.col(i).zeros();
+        else
+          X_T.col(i) *= sqrt_weights[i];
+      }
+      if(!Y.is_finite())
+        Rcpp::stop("The weighted response must be finite.");
+      if(!X_T.is_finite())
+        Rcpp::stop("The weighted design must be finite.");
+    }
+  }
 
-  void factor_window(const std::size_t start, const std::size_t end) {
+  void factor_window(const std::size_t start, const std::size_t end, const int rows) {
     check_start_end(start, end);
-    const int rows = end - start;
-    arma::mat qr = X_T.cols(start, end - 1).t();
-    arma::vec qty = Y.subvec(start, end - 1);
+    const int window_rows = end - start;
+    arma::mat qr;
+    arma::vec qty;
+    if(rows == window_rows){
+      qr = X_T.cols(start, end - 1).t();
+      qty = Y.subvec(start, end - 1);
+    } else {
+      // Match lm.wfit's row selection before applying the Householder reflections.
+      arma::uvec positive_rows(rows);
+      std::size_t j = 0;
+      for(std::size_t i = start; i < end; ++i)
+        if(sqrt_weights[i] > 0.)
+          positive_rows[j++] = i;
+      qr = X_T.cols(positive_rows).t();
+      qty = Y.elem(positive_rows);
+    }
     if(p > 0){
       factor_first_window(qr.memptr(), rows, p, qty.memptr(), c.get());
       for(int j = 0; j < p; ++j)
@@ -306,7 +334,7 @@ public:
   }
 
   void recover_residual_norm(const std::size_t start, const std::size_t end,
-                             const bool need_residual_norm) {
+                             const bool need_residual_norm, const int rows) {
     // A large decrease can amplify roundoff in the sum of squares, even
     // when the downdate succeeds. Roundoff can also dominate a small
     // residual norm across successive fits.
@@ -314,7 +342,7 @@ public:
     constexpr double relative_cutoff_squared = 1e-12;
     if(ss_sqrt < ss_sqrt_scale / norm_drop_factor ||
        (need_residual_norm && get_ss() < relative_cutoff_squared * fitted_sum_squares(false)))
-      factor_window(start, end);
+      factor_window(start, end, rows);
   }
 
   double get_ss() const {
@@ -323,8 +351,8 @@ public:
 
   double fitted_sum_squares(const bool intercept) const {
     const int first = intercept ? 1 : 0;
-    // With an intercept, Q's first column is constant. Its
-    // coordinate accounts for the mean of the fitted values.
+    // With an intercept, Q's first column spans sqrt(weights). Its
+    // coordinate accounts for the weighted mean of the fitted values.
     return dot(z.get() + first, z.get() + first, p - first);
   }
 
@@ -347,18 +375,37 @@ Rcpp::List roll_cpp(
     arma::ivec grp, const bool use_grp, const bool do_downdates,
     const bool use_min_obs = false, const int min_obs = 0L,
     const bool do_compute_vcov = false,
+    Rcpp::Nullable<Rcpp::NumericVector> weights = R_NilValue,
     const bool intercept = false,
     Rcpp::Nullable<Rcpp::NumericVector> offset = R_NilValue, const int fit_rows = -1){
   const std::size_t n = X.n_rows, p = X.n_cols, too_low = p * 2L;
   const std::size_t fit_end = fit_rows < 0 ? n : static_cast<std::size_t>(fit_rows);
   if(fit_end == 0 || fit_end > n)
     Rcpp::stop("Invalid number of rows for fitting.");
+  const bool weighted = weights.isNotNull();
   const bool has_offset = offset.isNotNull();
-  Rcpp::NumericVector offsets;
+  Rcpp::NumericVector w, offsets;
+  arma::rowvec sqrt_weights;
+  arma::vec weighted_y;
+  std::vector<std::size_t> positive_counts;
   if(has_offset){
     offsets = Rcpp::NumericVector(offset.get());
     if(static_cast<std::size_t>(offsets.size()) != n)
       Rcpp::stop("Supply one offset for each row.");
+  }
+  if(weighted){
+    w = Rcpp::NumericVector(weights.get());
+    if(static_cast<std::size_t>(w.size()) != n)
+      Rcpp::stop("Supply one weight for each row.");
+    positive_counts.resize(fit_end + 1);
+    sqrt_weights.set_size(fit_end);
+    weighted_y.set_size(fit_end);
+    for(std::size_t i = 0; i < fit_end; ++i){
+      positive_counts[i + 1] = positive_counts[i] + (w[i] > 0.);
+      sqrt_weights[i] = std::sqrt(w[i]);
+      const double response = Y[i] - (has_offset ? offsets[i] : 0.);
+      weighted_y[i] = w[i] > 0. ? sqrt_weights[i] * response : 0.;
+    }
   }
 
   /* initalize output */
@@ -404,6 +451,8 @@ Rcpp::List roll_cpp(
       idxs.move(do_downdates);
     const std::size_t start = idxs.start(), end = idxs.end();
     const std::size_t sample_size = end - start;
+    const std::size_t positive_count = weighted ?
+      positive_counts[end] - positive_counts[start] : sample_size;
     if(is_first){
       if(use_grp){
         /* need to find `this_grp_start` */
@@ -424,17 +473,18 @@ Rcpp::List roll_cpp(
     if(!do_warn and sample_size < too_low)
       do_warn = true;
 
-    if(!has_offset && sample_size > p && p > 0){
+    if(!has_offset && positive_count > p && p > 0){
       if(!worker)
-        worker.reset(new roll_cpp_worker(X, Y, fit_end));
+        worker.reset(new roll_cpp_worker(X, weighted ? weighted_y : Y, sqrt_weights,
+                                         fit_end));
       if(!use_rolling_fit)
-        worker->factor_window(start, end);
+        worker->factor_window(start, end, positive_count);
       else {
         worker->update(old_end, end);
         if(old_start < start && !worker->downdate(old_start, start)){
-          worker->factor_window(start, end);
+          worker->factor_window(start, end, positive_count);
         } else
-          worker->recover_residual_norm(start, end, need_residual_norm);
+          worker->recover_residual_norm(start, end, need_residual_norm, positive_count);
       }
       use_rolling_fit = worker->has_full_rank(1e-6);
     } else
@@ -447,7 +497,7 @@ Rcpp::List roll_cpp(
     if(use_rolling_fit){
       worker->set_coef(coefficients);
       if(do_compute_sigmas || covariance){
-        const double sigma_squared = worker->get_ss() / (sample_size - p);
+        const double sigma_squared = worker->get_ss() / (positive_count - p);
         sigma = std::sqrt(sigma_squared);
         if(covariance)
           worker->set_covariance(covariance, sigma_squared);
@@ -455,17 +505,24 @@ Rcpp::List roll_cpp(
       if(do_compute_R_sqs)
         r_squared = worker->r_squared(intercept);
     } else {
-      // Use the same pivoted QR and rank tolerance as lm.fit.
-      int rows = sample_size, cols = p, responses = 1, rank = 0;
-      arma::mat qr = X.rows(start, end - 1);
-      arma::vec response = Y.subvec(start, end - 1);
-      if(has_offset)
-        for(std::size_t i = start; i < end; ++i)
-          response[i - start] -= offsets[i];
-      arma::vec residuals = response;
+      // lm.wfit uses dqrls on just the positive-weight rows.
+      int rows = positive_count, cols = p, responses = 1, rank = 0;
+      arma::mat qr(rows, cols);
+      arma::vec response(rows), residuals(rows), fitted(rows), window_weights(rows);
       arma::vec beta(cols), effects(rows), qraux(cols), work(2 * cols);
       std::vector<int> pivot(cols);
       std::iota(pivot.begin(), pivot.end(), 0);
+      for(std::size_t i = start, j = 0; i < end; ++i){
+        if(weighted && w[i] == 0.)
+          continue;
+        const double scale = weighted ? sqrt_weights[i] : 1.;
+        qr.row(j) = scale * X.row(i);
+        window_weights[j] = weighted ? w[i] : 1.;
+        fitted[j] = Y[i] - (has_offset ? offsets[i] : 0.);
+        response[j] = weighted ? weighted_y[i] : fitted[j];
+        ++j;
+      }
+      residuals = response;
       if(rows && cols){
         if(!qr.is_finite() || !response.is_finite())
           Rcpp::stop("The design and response used for fitting must be finite.");
@@ -481,14 +538,17 @@ Rcpp::List roll_cpp(
       sigma = std::sqrt(variance);
       r_squared = 0.;
       if(do_compute_R_sqs && rank > static_cast<int>(intercept)){
-        arma::vec fitted = response - residuals;
+        fitted -= residuals / arma::sqrt(window_weights);
         // summary.lm subtracts the offset from fitted values on the response scale.
         if(has_offset)
-          for(std::size_t i = start; i < end; ++i)
-            fitted[i - start] = (fitted[i - start] + offsets[i]) - offsets[i];
+          for(std::size_t i = start, j = 0; i < end; ++i)
+            if(!weighted || w[i] > 0.){
+              fitted[j] = (fitted[j] + offsets[i]) - offsets[i];
+              ++j;
+            }
         if(intercept)
-          fitted -= arma::mean(fitted);
-        const double mss = arma::dot(fitted, fitted);
+          fitted -= arma::accu(window_weights % fitted / arma::accu(window_weights));
+        const double mss = arma::dot(window_weights, arma::square(fitted));
         r_squared = mss / (mss + rss);
       }
       if(covariance && rank > 0){
@@ -516,7 +576,7 @@ Rcpp::List roll_cpp(
         R_sqs[k] = r_squared;
     }
 
-    if(do_1_step_forecasts && end < n){
+    if(do_1_step_forecasts && end < n && (positive_count > 0 || p == 0)){
       unsigned int next_i = idxs.end();
       int next_grp = grp[next_i];
       for(; next_i < n and grp[next_i] == next_grp; ++next_i){

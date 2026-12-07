@@ -14,7 +14,8 @@ roll_regres(
   do_compute = character(),
   grp = NULL,
   do_downdates = TRUE,
-  min_obs = NULL
+  min_obs = NULL,
+  weights = NULL
 )
 
 \method{coef}{roll_regres}(object, ...)
@@ -46,6 +47,10 @@ Rows with the same ID enter and leave the window together.}
 
 \item{min_obs}{minimum number of rows in a rolling window. The default
 is twice the number of design matrix columns.}
+
+\item{weights}{an optional numeric vector with one finite, nonnegative
+weight per observation. The formula interface evaluates it in \code{data},
+as in \code{\link[stats]{lm}}.}
 
 \item{object}{a fit from \code{roll_regres()} or \code{roll_regres.fit()}.}
 
@@ -92,6 +97,10 @@ IDs. Rows without a fit have missing coefficients.
 If no rolling window meets \code{min_obs}, the fitter warns and returns
 \code{NULL}.
 
+Zero-weight rows keep their window positions and count toward \code{min_obs}.
+If all weights in a window are zero, forecasts from that window are missing
+for models with coefficients.
+
 Forecasts omit aliased coefficients and can
 return a value for a new row whose prediction is not estimable.
 
@@ -117,9 +126,10 @@ out <- roll_regres(
  do_compute = c("sigmas", "r.squareds", "1_step_forecasts"))
 lapply(out, tail)
 
-# compute coefficient covariance and standard errors
+# compute coefficient covariance and standard errors with weights
+df$w <- seq_len(length.out = n)
 out <- roll_regres(formula = y ~ X1 + X2, data = df, width = 45L,
-                   do_compute = "vcov")
+                   weights = w, do_compute = "vcov")
 vcov(object = out)[, , n]
 tail(x = vcov(object = out, se = TRUE))
 
