@@ -8,8 +8,9 @@ test_that("'roll_regres' gives the same", {
   y <- drop(X %*% c(1, -1, 1)) + rnorm(n)
   df <- data.frame(y, X[, -1])
 
+  fit <- roll_regres(formula = y ~ X1 + X2, data = df, width = 45L)
   expect_known_value(
-    object = unclass(x = roll_regres(formula = y ~ X1 + X2, data = df, width = 45L)),
+    object = fit[names(fit)],
     file = "roll_regres_man_1.RDS")
 
   out <- roll_regres(
@@ -25,7 +26,8 @@ test_that("'roll_regres.fit' gives the same", {
   X <- cbind(1, matrix(rnorm(p * n), ncol = p))
   y <- drop(X %*% c(1, -1, 1)) + rnorm(n)
 
+  fit <- roll_regres.fit(x = X, y = y, width = 45L)
   expect_known_value(
-    object = unclass(x = roll_regres.fit(x = X, y = y, width = 45L)),
+    object = fit[names(fit)],
     file = "roll_regres.fit_man_1.RDS")
 })

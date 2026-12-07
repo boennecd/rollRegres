@@ -416,6 +416,7 @@ Rcpp::List roll_cpp(
     std::fill(out.begin(), out.end(), NA_REAL);
     return out;
   };
+  Rcpp::IntegerVector ranks(n, NA_INTEGER), residual_df(n, NA_INTEGER);
   Rcpp::NumericMatrix out(p, n); // notice other order
   std::fill(out.begin(), out.end(), NA_REAL);
 
@@ -494,6 +495,7 @@ Rcpp::List roll_cpp(
     double *covariance = covariance_size ?
       covariances.begin() + this_grp_start * covariance_size : nullptr;
     double sigma = NA_REAL, r_squared = NA_REAL;
+    int rank = p;
     if(use_rolling_fit){
       worker->set_coef(coefficients);
       if(do_compute_sigmas || covariance){
@@ -506,7 +508,8 @@ Rcpp::List roll_cpp(
         r_squared = worker->r_squared(intercept);
     } else {
       // lm.wfit uses dqrls on just the positive-weight rows.
-      int rows = positive_count, cols = p, responses = 1, rank = 0;
+      int rows = positive_count, cols = p, responses = 1;
+      rank = 0;
       arma::mat qr(rows, cols);
       arma::vec response(rows), residuals(rows), fitted(rows), window_weights(rows);
       arma::vec beta(cols), effects(rows), qraux(cols), work(2 * cols);
@@ -565,6 +568,8 @@ Rcpp::List roll_cpp(
     }
 
     for(std::size_t k = this_grp_start; k < end; ++k){
+      ranks[k] = rank;
+      residual_df[k] = positive_count - rank;
       if(k != this_grp_start){
         std::copy_n(coefficients, p, out.begin() + k * p);
         if(covariance)
@@ -617,6 +622,8 @@ Rcpp::List roll_cpp(
   if(do_compute_vcov)
     out_list["vcov"] = std::move(covariances);
 
+  out_list["rank"] = ranks;
+  out_list["df.residual"] = residual_df;
   return out_list;
 }
 

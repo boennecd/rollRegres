@@ -15,7 +15,8 @@ roll_regres(
   grp = NULL,
   do_downdates = TRUE,
   min_obs = NULL,
-  weights = NULL
+  weights = NULL,
+  offset = NULL
 )
 
 \method{coef}{roll_regres}(object, ...)
@@ -52,6 +53,9 @@ is twice the number of design matrix columns.}
 weight per observation. The formula interface evaluates it in \code{data},
 as in \code{\link[stats]{lm}}.}
 
+\item{offset}{an optional numeric vector with one fixed offset per row.
+The formula interface adds this vector to any offsets in the formula.}
+
 \item{object}{a fit from \code{roll_regres()} or \code{roll_regres.fit()}.}
 
 \item{...}{additional arguments. These methods ignore them.}
@@ -83,6 +87,8 @@ or expanding window. See Details for differences from \code{lm}.
   \item{\code{"sigmas"}}{Residual standard deviations.}
   \item{\code{"r.squareds"}}{\eqn{R^2} values.}
   \item{\code{"1_step_forecasts"}}{Out-of-sample forecasts for the next period.}
+  \item{\code{"rank"}}{Rank of the fitted design in each window.}
+  \item{\code{"df.residual"}}{Number of positive-weight rows minus the fitted rank.}
   \item{\code{"vcov"}}{Coefficient covariance matrices.}
 }
 
