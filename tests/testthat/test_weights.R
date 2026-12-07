@@ -28,6 +28,9 @@ test_that(desc = "weighted rolling and expanding fits match lm", code = {
     for (rolling in c(TRUE, FALSE)) {
       fit <- roll_regres(formula = formula, data = dat, weights = w, width = width,
                          do_downdates = rolling, do_compute = outputs)
+      basic <- roll_regres(formula = formula, data = dat, weights = w, width = width,
+                           do_downdates = rolling)
+      expect_equal(object = coef(object = basic), expected = coef(object = fit), tolerance = 1e-11)
       matrix_fit <- roll_regres.fit(x = design, y = dat$y, weights = dat$w,
                                    width = width, do_downdates = rolling,
                                    do_compute = outputs)
@@ -190,10 +193,16 @@ test_that(desc = "weighted rolling fits recover after a high-leverage row leaves
                     w = c(1e12, rep(x = 1, times = 13L)))
   width <- 8L
   fit <- roll_regres(formula = y ~ x + z, data = dat, weights = w, width = width,
-                     do_compute = c("sigmas", "r.squareds", "vcov"))
-  for (end in (width + 1L):nrow(x = dat)) {
+                     do_compute = c("sigmas", "r.squareds", "vcov", "1_step_forecasts"))
+  for (end in width:nrow(x = dat)) {
     reference <- lm(formula = y ~ x + z, data = dat[(end - width + 1L):end, ],
                     weights = w)
+    if(end == width)
+      expect_gt(object = unname(obj = hatvalues(model = reference)[1L]), expected = 0.999)
+    if(end < nrow(x = dat))
+      expect_equal(object = fit$one_step_forecasts[end + 1L],
+                   expected = predict(object = reference, newdata = dat[end + 1L, ]),
+                   tolerance = 1e-11)
     expect_weighted_window(fit = fit, row = end, reference = reference)
   }
 })

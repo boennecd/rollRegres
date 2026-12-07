@@ -43,10 +43,9 @@
 #' If no rolling window meets \code{min_obs}, the fitter warns and returns
 #' \code{NULL}.
 #'
-#' A zero-weight row keeps its window position and counts toward \code{min_obs}.
-#' Only positive-weight rows contribute to the fit and residual degrees of freedom.
-#' If the model has predictors or an intercept, a window with all weights
-#' zero has no forecast.
+#' Zero-weight rows keep their window positions and count toward \code{min_obs}.
+#' If all weights in a window are zero, forecasts from that window are missing
+#' for models with coefficients.
 #'
 #' Forecasts omit aliased coefficients and can
 #' return a value for a new row whose prediction is not estimable.

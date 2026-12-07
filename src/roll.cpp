@@ -172,7 +172,7 @@ class roll_cpp_worker {
 
   arma::mat X_T;
   const arma::vec &Y;
-  const std::vector<std::size_t> &positive_counts;
+  const arma::rowvec &sqrt_weights;
   const int n, p;
 
   dptr
@@ -200,8 +200,8 @@ class roll_cpp_worker {
 public:
   roll_cpp_worker(const arma::mat &X, const arma::vec &Y,
                   const arma::rowvec &sqrt_weights,
-                  const std::vector<std::size_t> &positive_counts, std::size_t fit_end)
-    : X_T(X.head_rows(fit_end).t()), Y(Y), positive_counts(positive_counts), n(fit_end), p(X.n_cols)
+                  std::size_t fit_end)
+    : X_T(X.head_rows(fit_end).t()), Y(Y), sqrt_weights(sqrt_weights), n(fit_end), p(X.n_cols)
   {
     if(p > 0 && !sqrt_weights.empty()){
       for(std::size_t i = 0; i < fit_end; ++i){
@@ -215,11 +215,9 @@ public:
     }
   }
 
-  void factor_window(const std::size_t start, const std::size_t end) {
+  void factor_window(const std::size_t start, const std::size_t end, const int rows) {
     check_start_end(start, end);
     const int window_rows = end - start;
-    const int rows = positive_counts.empty() ? window_rows :
-      positive_counts[end] - positive_counts[start];
     arma::mat qr;
     arma::vec qty;
     if(rows == window_rows){
@@ -230,7 +228,7 @@ public:
       arma::uvec positive_rows(rows);
       std::size_t j = 0;
       for(std::size_t i = start; i < end; ++i)
-        if(positive_counts[i + 1] > positive_counts[i])
+        if(sqrt_weights[i] > 0.)
           positive_rows[j++] = i;
       qr = X_T.cols(positive_rows).t();
       qty = Y.elem(positive_rows);
@@ -334,7 +332,7 @@ public:
   }
 
   void recover_residual_norm(const std::size_t start, const std::size_t end,
-                             const bool need_residual_norm) {
+                             const bool need_residual_norm, const int rows) {
     // A large decrease can amplify roundoff in the sum of squares, even
     // when the downdate succeeds. Roundoff can also dominate a small
     // residual norm across successive fits.
@@ -342,7 +340,7 @@ public:
     constexpr double relative_cutoff_squared = 1e-12;
     if(ss_sqrt < ss_sqrt_scale / norm_drop_factor ||
        (need_residual_norm && get_ss() < relative_cutoff_squared * fitted_sum_squares(false)))
-      factor_window(start, end);
+      factor_window(start, end, rows);
   }
 
   double get_ss() const {
@@ -388,29 +386,26 @@ Rcpp::List roll_cpp(
   arma::rowvec sqrt_weights;
   arma::vec weighted_y;
   std::vector<std::size_t> positive_counts;
+  if(has_offset){
+    offsets = Rcpp::NumericVector(offset.get());
+    if(static_cast<std::size_t>(offsets.size()) != n)
+      Rcpp::stop("Supply one offset for each row.");
+  }
   if(weighted){
     w = Rcpp::NumericVector(weights.get());
     if(static_cast<std::size_t>(w.size()) != n)
       Rcpp::stop("Supply one weight for each row.");
     positive_counts.resize(fit_end + 1);
-    for(std::size_t i = 0; i < fit_end; ++i)
+    sqrt_weights.set_size(fit_end);
+    weighted_y.set_size(fit_end);
+    for(std::size_t i = 0; i < fit_end; ++i){
       positive_counts[i + 1] = positive_counts[i] + (w[i] > 0.);
-    if(!has_offset){
-      sqrt_weights.set_size(fit_end);
-      weighted_y.set_size(fit_end);
-      for(std::size_t i = 0; i < fit_end; ++i){
-        sqrt_weights[i] = std::sqrt(w[i]);
-        weighted_y[i] = sqrt_weights[i] * Y[i];
-      }
-      if(!weighted_y.is_finite())
-        Rcpp::stop("The weighted response must be finite.");
+      sqrt_weights[i] = std::sqrt(w[i]);
+      const double response = Y[i] - (has_offset ? offsets[i] : 0.);
+      weighted_y[i] = w[i] > 0. ? sqrt_weights[i] * response : 0.;
     }
-  }
-
-  if(has_offset){
-    offsets = Rcpp::NumericVector(offset.get());
-    if(static_cast<std::size_t>(offsets.size()) != n)
-      Rcpp::stop("Supply one offset for each row.");
+    if(!weighted_y.is_finite())
+      Rcpp::stop("The weighted response must be finite.");
   }
 
   /* initalize output */
@@ -481,15 +476,15 @@ Rcpp::List roll_cpp(
     if(!has_offset && positive_count > p && p > 0){
       if(!worker)
         worker.reset(new roll_cpp_worker(X, weighted ? weighted_y : Y, sqrt_weights,
-                                         positive_counts, fit_end));
+                                         fit_end));
       if(!use_rolling_fit)
-        worker->factor_window(start, end);
+        worker->factor_window(start, end, positive_count);
       else {
         worker->update(old_end, end);
         if(old_start < start && !worker->downdate(old_start, start)){
-          worker->factor_window(start, end);
+          worker->factor_window(start, end, positive_count);
         } else
-          worker->recover_residual_norm(start, end, need_residual_norm);
+          worker->recover_residual_norm(start, end, need_residual_norm, positive_count);
       }
       use_rolling_fit = worker->has_full_rank(1e-6);
     } else
@@ -520,11 +515,11 @@ Rcpp::List roll_cpp(
       for(std::size_t i = start, j = 0; i < end; ++i){
         if(weighted && w[i] == 0.)
           continue;
-        const double scale = weighted ? std::sqrt(w[i]) : 1.;
+        const double scale = weighted ? sqrt_weights[i] : 1.;
         qr.row(j) = scale * X.row(i);
         window_weights[j] = weighted ? w[i] : 1.;
         fitted[j] = Y[i] - (has_offset ? offsets[i] : 0.);
-        response[j] = scale * fitted[j];
+        response[j] = weighted ? weighted_y[i] : fitted[j];
         ++j;
       }
       residuals = response;
