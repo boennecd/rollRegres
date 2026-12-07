@@ -28,7 +28,7 @@ predict.roll_regres <- function(object, newdata, window = NULL, offset = NULL, .
   if(is.null(state))
     stop("Refit the model to store its prediction data.", call. = FALSE)
   info <- attr(x = object, which = "formula_info", exact = TRUE)
-  if(missing(newdata)){
+  if(missing(newdata) || is.null(newdata)){
     if(!is.null(offset)) stop("Supply newdata to change the offset.", call. = FALSE)
     x <- state$x
     offset <- state$offset
@@ -46,6 +46,8 @@ predict.roll_regres <- function(object, newdata, window = NULL, offset = NULL, .
       tt <- stats::delete.response(termobj = info$terms)
       mf <- model.frame(formula = tt, data = newdata, xlev = info$xlevels,
                         na.action = stats::na.pass)
+      classes <- attr(x = tt, which = "dataClasses")
+      if(!is.null(classes)) stats::.checkMFClasses(cl = classes, m = mf)
       x <- model.matrix(object = tt, data = mf, contrasts.arg = attr(state$x, "contrasts"))
       formula_offset <- model.offset(x = mf)
       if(is.null(offset) && !is.null(info$offset_call))

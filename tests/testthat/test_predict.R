@@ -41,3 +41,23 @@ test_that("rank zero windows and skipped endpoints have distinct outputs", {
   expect_equal(predict(object = fit, newdata = x, offset = 2:7, window = 1:6),
                c(NA, NA, NA, 5, 6, 7))
 })
+
+test_that("aliased predictors and a zero-column design follow the forecast contract", {
+  d <- data.frame(y = c(2, 4, 3, 5, 6), x = 1:5, z = 2 * (1:5), off = 1:5)
+  fit <- suppressWarnings(roll_regres(formula = y ~ x + z, data = d, width = 4L,
+                                      min_obs = 4L))
+  new <- data.frame(x = c(2, NA), z = c(NA, 5))
+  ref <- lm(formula = y ~ x + z, data = d[1:4, ])
+  expected <- c(unname(coef(ref)[1L] + 2 * coef(ref)[2L]), NA_real_)
+  expect_equal(unname(predict(object = fit, newdata = new)[, "4"]), expected)
+  expect_equal(unname(predict(object = fit, newdata = new, window = c(4, 4))), expected)
+  expect_identical(predict(object = fit, newdata = NULL), predict(object = fit))
+  expect_error(predict(object = fit, newdata = transform(new, x = factor(1:2))), "numeric")
+  expect_error(predict(object = fit, window = 4L), "one window ID")
+
+  empty <- roll_regres(formula = y ~ 0 + offset(off), data = d, width = 3L)
+  pred <- predict(object = empty, newdata = data.frame(off = c(10, 20)))
+  expect_identical(dim(pred), c(2L, 3L))
+  expect_equal(unname(pred[, 1L]), c(10, 20))
+  expect_equal(unname(predict(object = empty, window = 1:5)), c(NA, NA, 3:5))
+})
