@@ -1,0 +1,59 @@
+# Run from the package root with an installed revision, for example
+# R_LIBS=/path/to/library Rscript --vanilla benchmark/rolling.R
+# Append --offset to measure fits with a fixed offset.
+# Use one BLAS thread. The largest covariance array needs about 401 MiB.
+library(package = rollRegres)
+
+width <- 256L
+updates <- 5000L
+n <- width + updates
+with_offset <- "--offset" %in% commandArgs(trailingOnly = TRUE)
+outputs <- list(coefficients = character(),
+                all = c("sigmas", "r.squareds", "1_step_forecasts",
+                        "vcov", "rank", "df.residual"))
+
+set.seed(seed = 471)
+x <- matrix(data = rnorm(n = n * 100L), nrow = n)
+x[, 1L] <- 1
+colnames(x) <- paste0("x", seq_len(length.out = ncol(x = x)))
+y <- rnorm(n = n)
+offset <- if (with_offset) rnorm(n = n) else NULL
+
+measure <- function(p, mode) {
+  design <- x[, seq_len(length.out = p), drop = FALSE]
+  run <- function() {
+    roll_regres.fit(x = design, y = y, width = width, offset = offset,
+                    do_compute = outputs[[mode]])
+  }
+  fit <- run()
+  # Check the first window and two later windows outside the timed calls.
+  for (end in width + c(0L, updates %/% 2L, updates)) {
+    rows <- (end - width + 1L):end
+    ref <- stats::lm.fit(x = design[rows, ], y = y[rows], offset = offset[rows])
+    stopifnot(ref$rank == p,
+              max(abs(x = fit$coefs[end, ] - ref$coefficients)) < 1e-10)
+    if (mode == "all") {
+      variance <- sum(ref$residuals^2) / ref$df.residual
+      covariance <- chol2inv(x = ref$qr$qr, size = p) * variance
+      stopifnot(max(abs(x = fit$vcov[, , end] - covariance)) < 1e-10)
+    }
+  }
+  rm(fit)
+  # Batch short calls to reduce timing noise.
+  batch <- if (p == 4L) 10L else if (p == 20L) 3L else 1L
+  times <- replicate(n = 5L, expr = {
+    gc()
+    start <- microbenchmark::get_nanotime()
+    for (i in seq_len(length.out = batch)) run()
+    (microbenchmark::get_nanotime() - start) / (1e6 * batch)
+  })
+  data.frame(columns = p, output = mode, offset = with_offset,
+             q25_ms = quantile(x = times, probs = 0.25, names = FALSE),
+             median_ms = median(x = times),
+             q75_ms = quantile(x = times, probs = 0.75, names = FALSE))
+}
+
+for (p in c(4L, 20L, 100L))
+  for (mode in names(x = outputs))
+    print(x = measure(p = p, mode = mode), row.names = FALSE)
+print(x = sessionInfo())
