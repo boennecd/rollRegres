@@ -8,18 +8,7 @@
 #include <numeric>
 #include <sstream>
 #include <array>
-
-static constexpr int i_one = 1L;
-
-extern "C" {
-  void F77_NAME(dchud)(
-      double*, const int*, const int*, const double*, double*, const int*,
-      const int*, const double*, double*,
-      double*, double*);
-  void F77_NAME(dchdd)(
-      double*, const int*, const int*, const double*, double*, const int*,
-      const int*, const double*, double*, double*, double*, int*);
-}
+#include "qr_updates.h"
 
 inline double dot(const double *x, const double *y, const unsigned int p){
   double out = 0;
@@ -280,9 +269,8 @@ public:
 
     for(k = start, X_t_p = X_T.begin() + start * p, y_p = Y.memptr() + start;
         k < end; ++k, X_t_p += p, ++y_p)
-      F77_CALL(dchud)(
-          R.get(), &p, &p, X_t_p,
-          z.get(), &p, &i_one, y_p, &ss_sqrt, &c[0], &s[0]);
+      rolling_qr::update(R.get(), p, X_t_p, z.get(), *y_p,
+                         ss_sqrt, c.get(), s.get());
     ss_sqrt_scale = std::max(ss_sqrt_scale, ss_sqrt);
   }
 
@@ -297,14 +285,13 @@ public:
 
     for(k = start, X_t_p = X_T.begin() + start * p, y_p = Y.memptr() + start;
         k < end; ++k, X_t_p += p, ++y_p){
-      F77_CALL(dchdd)(
-          R.get(), &p, &p, X_t_p,
-          z.get(), &p, &i_one, y_p, &ss_sqrt, &c[0], &s[0], &info);
+      info = rolling_qr::downdate(R.get(), p, X_t_p, z.get(), *y_p,
+                                 ss_sqrt, c.get(), s.get());
 
       // With info = -1, R still describes the window before the row removal.
-      // With info = 1, dchdd updated R and z, so we can compute the coefficients.
+      // With info = 1, the downdate updated R and z, so we can compute the coefficients.
       // Roundoff can prevent the residual norm downdate near an exact fit.
-      // dchdd then sets ss_sqrt to -1, which requests a fresh factorization
+      // The downdate then sets ss_sqrt to -1, which requests a fresh factorization
       // if the caller needs the residual norm.
       if(info < 0)
         return false;
