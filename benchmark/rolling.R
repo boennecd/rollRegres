@@ -1,13 +1,15 @@
 # Run from the package root with an installed revision, for example
 # R_LIBS=/path/to/library Rscript --vanilla benchmark/rolling.R
-# Append --offset to measure fits with a fixed offset.
+# Add --weighted for unequal weights, --offset for offsets, or both.
 # Use one BLAS thread. The largest covariance array needs about 401 MiB.
 library(package = rollRegres)
 
 width <- 256L
 updates <- 5000L
 n <- width + updates
-with_offset <- "--offset" %in% commandArgs(trailingOnly = TRUE)
+args <- commandArgs(trailingOnly = TRUE)
+with_offset <- "--offset" %in% args
+weighted <- "--weighted" %in% args
 outputs <- list(coefficients = character(),
                 all = c("sigmas", "r.squareds", "1_step_forecasts",
                         "vcov", "rank", "df.residual"))
@@ -18,22 +20,30 @@ x[, 1L] <- 1
 colnames(x) <- paste0("x", seq_len(length.out = ncol(x = x)))
 y <- rnorm(n = n)
 offset <- if (with_offset) rnorm(n = n) else NULL
+weights <- if (weighted) rep(x = c(0.25, 0.5, 1, 2, 4), length.out = n) else NULL
 
 measure <- function(p, mode) {
   design <- x[, seq_len(length.out = p), drop = FALSE]
   run <- function() {
-    roll_regres.fit(x = design, y = y, width = width, offset = offset,
+    roll_regres.fit(x = design, y = y, width = width, weights = weights,
+                    offset = offset,
                     do_compute = outputs[[mode]])
   }
   fit <- run()
   # Check the first window and two later windows outside the timed calls.
   for (end in width + c(0L, updates %/% 2L, updates)) {
     rows <- (end - width + 1L):end
-    ref <- stats::lm.fit(x = design[rows, ], y = y[rows], offset = offset[rows])
+    ref <- if (weighted) {
+      stats::lm.wfit(x = design[rows, ], y = y[rows], w = weights[rows],
+                     offset = offset[rows])
+    } else {
+      stats::lm.fit(x = design[rows, ], y = y[rows], offset = offset[rows])
+    }
     stopifnot(ref$rank == p,
               max(abs(x = fit$coefs[end, ] - ref$coefficients)) < 1e-10)
     if (mode == "all") {
-      variance <- sum(ref$residuals^2) / ref$df.residual
+      w <- if (weighted) weights[rows] else 1
+      variance <- sum(w * ref$residuals^2) / ref$df.residual
       covariance <- chol2inv(x = ref$qr$qr, size = p) * variance
       stopifnot(max(abs(x = fit$vcov[, , end] - covariance)) < 1e-10)
     }
@@ -47,7 +57,7 @@ measure <- function(p, mode) {
     for (i in seq_len(length.out = batch)) run()
     (microbenchmark::get_nanotime() - start) / (1e6 * batch)
   })
-  data.frame(columns = p, output = mode, offset = with_offset,
+  data.frame(columns = p, output = mode, weighted = weighted, offset = with_offset,
              q25_ms = quantile(x = times, probs = 0.25, names = FALSE),
              median_ms = median(x = times),
              q75_ms = quantile(x = times, probs = 0.75, names = FALSE))
