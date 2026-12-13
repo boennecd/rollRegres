@@ -316,11 +316,13 @@ roll_regres.fit <- function(
 
   # insert values
   n <- nrow(x)
+  covariance_names <- dimnames(x = x)[c(2L, 2L, 1L)]
   res <- lapply(out[[1]]$out, function(x){
     if(is.matrix(x)){
       return(matrix(NA_real_, n, ncol(x)))
     } else if(is.array(x)){
-      return(array(data = NA_real_, dim = c(dim(x = x)[1:2], n)))
+      return(array(data = NA_real_, dim = c(dim(x = x)[1:2], n),
+                   dimnames = covariance_names))
     } else if(is.vector(x) && is.integer(x)){
       return(rep(NA_integer_, n))
     } else if(is.vector(x) && is.numeric(x)){
@@ -359,7 +361,8 @@ roll_regres.fit <- function(
     do_1_step_forecasts = do_1_step_forecasts, grp = grp, use_grp = use_grp,
     do_downdates = do_downdates, min_obs = min_obs, use_min_obs = use_min_obs,
     do_compute_vcov = do_compute_vcov, weights = weights, intercept = intercept,
-    offset = offset, fit_rows = fit_rows)
+    offset = offset, fit_rows = fit_rows,
+    covariance_names = if (do_compute_vcov) dimnames(x = x)[c(2L, 2L, 1L)])
 }
 
 .finish_fit <- function(out, x, grp, offset, do_compute){
@@ -384,9 +387,6 @@ roll_regres.fit <- function(
 
   if(!is.null(out$one_step_forecasts))
     names(out$one_step_forecasts) <- .dimnames[[1]]
-
-  if(!is.null(out$vcov))
-    dimnames(out$vcov) <- .dimnames[c(2L, 2L, 1L)]
 
   class(out) <- c("roll_regres", "list")
   out

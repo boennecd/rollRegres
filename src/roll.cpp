@@ -174,6 +174,7 @@ class roll_cpp_worker {
   const arma::vec &Y;
   const arma::rowvec &sqrt_weights;
   const int n, p;
+  arma::vec norm_bounds;
 
   dptr
     /* upper triangular factor of the design matrix */
@@ -215,6 +216,9 @@ public:
       if(!X_T.is_finite())
         Rcpp::stop("The weighted design must be finite.");
     }
+    // A window cannot increase the norm of a design column. Compute
+    // conservative bounds once, including rows outside each window.
+    norm_bounds = std::sqrt(n) * arma::max(arma::abs(X_T), 1);
   }
 
   void factor_window(const std::size_t start, const std::size_t end, const int rows) {
@@ -249,8 +253,13 @@ public:
   bool has_full_rank(double tolerance) const {
     // Test the diagonal against the original column norm, as in lm's QR.
     for(int col = 0; col < p; ++col){
-      const arma::vec column(R.get() + static_cast<std::size_t>(col) * p, col + 1, false);
-      if(!(std::abs(column[col]) > tolerance * arma::norm(column, 2)))
+      double *values = R.get() + static_cast<std::size_t>(col) * p;
+      const double diagonal = std::abs(values[col]);
+      // Keep the original test near the cutoff and for unusual scales.
+      if(std::isfinite(diagonal) && diagonal > 2. * tolerance * norm_bounds[col])
+        continue;
+      const arma::vec column(values, col + 1, false);
+      if(!(diagonal > tolerance * arma::norm(column, 2)))
         return false;
     }
     return true;
@@ -377,7 +386,8 @@ Rcpp::List roll_cpp(
     const bool do_compute_vcov = false,
     Rcpp::Nullable<Rcpp::NumericVector> weights = R_NilValue,
     const bool intercept = false,
-    Rcpp::Nullable<Rcpp::NumericVector> offset = R_NilValue, const int fit_rows = -1){
+    Rcpp::Nullable<Rcpp::NumericVector> offset = R_NilValue, const int fit_rows = -1,
+    Rcpp::Nullable<Rcpp::List> covariance_names = R_NilValue){
   const std::size_t n = X.n_rows, p = X.n_cols, too_low = p * 2L;
   const std::size_t fit_end = fit_rows < 0 ? n : static_cast<std::size_t>(fit_rows);
   if(fit_end == 0 || fit_end > n)
@@ -386,7 +396,8 @@ Rcpp::List roll_cpp(
   const bool has_offset = offset.isNotNull();
   Rcpp::NumericVector w, offsets;
   arma::rowvec sqrt_weights;
-  arma::vec weighted_y;
+  arma::vec adjusted_y;
+  double max_scaled_offset = 0.;
   std::vector<std::size_t> positive_counts;
   if(has_offset){
     offsets = Rcpp::NumericVector(offset.get());
@@ -399,16 +410,25 @@ Rcpp::List roll_cpp(
       Rcpp::stop("Supply one weight for each row.");
     positive_counts.resize(fit_end + 1);
     sqrt_weights.set_size(fit_end);
-    weighted_y.set_size(fit_end);
+  }
+  if(weighted || has_offset){
+    adjusted_y.set_size(fit_end);
     for(std::size_t i = 0; i < fit_end; ++i){
-      positive_counts[i + 1] = positive_counts[i] + (w[i] > 0.);
-      sqrt_weights[i] = std::sqrt(w[i]);
-      const double response = Y[i] - (has_offset ? offsets[i] : 0.);
-      weighted_y[i] = w[i] > 0. ? sqrt_weights[i] * response : 0.;
+      if(weighted){
+        positive_counts[i + 1] = positive_counts[i] + (w[i] > 0.);
+        sqrt_weights[i] = std::sqrt(w[i]);
+      }
+      const double scale = weighted ? sqrt_weights[i] : 1.;
+      const double shift = has_offset ? offsets[i] : 0.;
+      adjusted_y[i] = scale > 0. ? scale * (Y[i] - shift) : 0.;
+      if(has_offset && do_compute_R_sqs)
+        max_scaled_offset = std::max(max_scaled_offset, scale * std::abs(shift));
     }
   }
 
-  /* initalize output */
+  const arma::vec &response_y = weighted || has_offset ? adjusted_y : Y;
+
+  /* initialize output */
   auto set_num_vec = [&](const bool not_empty){
     if(!not_empty)
       return Rcpp::NumericVector();
@@ -430,8 +450,13 @@ Rcpp::List roll_cpp(
   if(do_compute_vcov){
     if(p > 0 && n > 0 && p > static_cast<std::size_t>(R_XLEN_T_MAX) / p / n)
       Rcpp::stop("The covariance array is too large.");
-    covariances = Rcpp::NumericVector(covariance_size * n, NA_REAL);
+    // Full-rank fits write every element. Only fill skipped rows and
+    // aliased entries with NA, including rows used only for forecasts.
+    covariances = Rcpp::NumericVector(Rcpp::no_init(covariance_size * n));
+    std::fill(covariances.begin() + covariance_size * fit_end, covariances.end(), NA_REAL);
     covariances.attr("dim") = Rcpp::IntegerVector::create(p, p, n);
+    if(covariance_names.isNotNull())
+      covariances.attr("dimnames") = covariance_names.get();
   }
 
   /* define intermediates */
@@ -465,6 +490,8 @@ Rcpp::List roll_cpp(
       } else
         this_grp_start = idxs.end() - 1L;
 
+      if(covariance_size)
+        std::fill_n(covariances.begin(), covariance_size * this_grp_start, NA_REAL);
       is_first = false;
 
     } else {
@@ -474,10 +501,13 @@ Rcpp::List roll_cpp(
     if(!do_warn and sample_size < too_low)
       do_warn = true;
 
-    if(!has_offset && positive_count > p && p > 0){
-      if(!worker)
-        worker.reset(new roll_cpp_worker(X, weighted ? weighted_y : Y, sqrt_weights,
-                                         fit_end));
+    if(positive_count > p && p > 0){
+      if(!worker){
+        if(has_offset && !weighted &&
+           (!adjusted_y.is_finite() || !X.head_rows(fit_end).is_finite()))
+          Rcpp::stop("The design and response used for fitting must be finite.");
+        worker.reset(new roll_cpp_worker(X, response_y, sqrt_weights, fit_end));
+      }
       if(!use_rolling_fit)
         worker->factor_window(start, end, positive_count);
       else {
@@ -491,12 +521,31 @@ Rcpp::List roll_cpp(
     } else
       use_rolling_fit = false;
 
+    // Keep updating a valid factor even when the offset needs a fresh
+    // fit for this window. This avoids two factorizations per window.
+    bool use_factor = use_rolling_fit;
+    if(use_factor && has_offset){
+      // Offset fits previously used dqrls. Retain its accuracy when
+      // nearly dependent columns amplify errors in successive updates.
+      use_factor = worker->has_full_rank(1e-3);
+      if(use_factor && do_compute_R_sqs){
+        // summary.lm adds and then subtracts the offset. Limit roundoff
+        // from that step and centering to about 64 machine epsilons
+        // relative to the response variation. Otherwise use dqrls.
+        const double total = worker->fitted_sum_squares(intercept) + worker->get_ss();
+        const double offset_bound = max_scaled_offset * std::sqrt(positive_count);
+        use_factor = std::isfinite(total) &&
+          std::max(offset_bound, std::sqrt(worker->fitted_sum_squares(false))) <=
+          64. * std::sqrt(total);
+      }
+    }
+
     double *coefficients = out.begin() + this_grp_start * p;
     double *covariance = covariance_size ?
       covariances.begin() + this_grp_start * covariance_size : nullptr;
     double sigma = NA_REAL, r_squared = NA_REAL;
     int rank = p;
-    if(use_rolling_fit){
+    if(use_factor){
       worker->set_coef(coefficients);
       if(do_compute_sigmas || covariance){
         const double sigma_squared = worker->get_ss() / (positive_count - p);
@@ -522,7 +571,7 @@ Rcpp::List roll_cpp(
         qr.row(j) = scale * X.row(i);
         window_weights[j] = weighted ? w[i] : 1.;
         fitted[j] = Y[i] - (has_offset ? offsets[i] : 0.);
-        response[j] = weighted ? weighted_y[i] : fitted[j];
+        response[j] = response_y[i];
         ++j;
       }
       residuals = response;
@@ -554,6 +603,8 @@ Rcpp::List roll_cpp(
         const double mss = arma::dot(window_weights, arma::square(fitted));
         r_squared = mss / (mss + rss);
       }
+      if(covariance && rank < cols)
+        std::fill_n(covariance, covariance_size, NA_REAL);
       if(covariance && rank > 0){
         arma::mat inverse = qr.submat(0, 0, rank - 1, rank - 1);
         const int info = invert_crossproduct(inverse.memptr(), rank);

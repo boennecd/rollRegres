@@ -356,3 +356,43 @@ test_that(desc = "unweighted coefficients agree with lm with and without optiona
     }
   }
 })
+
+test_that(desc = "wide rolling fits preserve the order of the QR rotations", code = {
+  set.seed(seed = 192)
+  x <- matrix(data = rnorm(n = 64L * 21L), nrow = 64L)
+  x[, 1L] <- 1
+  y <- rnorm(n = 64L)
+  # Include a partial block and several complete blocks of columns.
+  for (p in c(19L, 20L, 21L)) {
+    design <- x[, seq_len(length.out = p)]
+    fit <- roll_regres.fit(x = design, y = y, width = 48L, do_compute = "vcov")
+    for (end in 48:64) {
+      rows <- (end - 47L):end
+      ref <- stats::lm.fit(x = design[rows, ], y = y[rows])
+      variance <- sum(ref$residuals^2) / ref$df.residual
+      expect_equal(object = fit$coefs[end, ], expected = unname(obj = ref$coefficients),
+                   tolerance = 1e-11)
+      expect_equal(object = fit$vcov[, , end],
+                   expected = chol2inv(x = ref$qr$qr, size = p) * variance,
+                   tolerance = 1e-11)
+    }
+  }
+})
+
+test_that(desc = "offsets retain fresh QR accuracy for nearly collinear columns", code = {
+  i <- seq_len(length.out = 96L)
+  a <- sin(x = i)
+  delta <- 1e-5 * cos(x = 2 * i)
+  x <- cbind(1, a, a + delta)
+  off <- cos(x = i)
+  y <- off + 2 * a + delta + 1e-5 * sin(x = 3 * i)
+  fit <- roll_regres.fit(x = x, y = y, width = 48L, offset = off)
+  errors <- vapply(X = 48:96, FUN = function(end) {
+    rows <- (end - 47L):end
+    ref <- stats::lm.fit(x = x[rows, ], y = y[rows], offset = off[rows])
+    stopifnot(ref$rank == 3L)
+    max(abs(x = fit$coefs[end, ] - ref$coefficients))
+  }, FUN.VALUE = numeric(length = 1L))
+  expect_lt(object = errors[1L], expected = 1e-12)
+  expect_lt(object = max(errors[-1L]), expected = 1e-12)
+})
