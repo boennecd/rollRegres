@@ -1,5 +1,8 @@
 # rollRegres 0.1.7
 
+* Use `predict()` for predictions from all fitted windows or select one window per row.
+* Supply `offset` in either fit interface. Request `"rank"` and `"df.residual"`
+  in `do_compute` for row-aligned window statistics.
 * Use `weights` in either fit interface to fit weighted least squares.
   Weighted fits follow `stats::lm()` for coefficients, residual standard
   deviations, R-squared, covariance, and standard errors. Forecasts use the

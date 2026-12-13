@@ -31,7 +31,7 @@ test_that("`roll_regres.fit` gives the same as `roll_cpp` but with dimnames", {
   out <- roll_regres.fit(X, y, 20L)
   expect_equal(
     out, roll_cpp(X = X, Y = y, 20, FALSE, FALSE, FALSE, 1:nrow(X), FALSE,
-                  TRUE),
+                  TRUE)[names(out)],
     check.attributes = FALSE)
 
   expect_equal(dimnames(out$coefs), dimnames(X))
