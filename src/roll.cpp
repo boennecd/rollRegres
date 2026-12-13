@@ -175,6 +175,8 @@ class roll_cpp_worker {
   const arma::rowvec &sqrt_weights;
   const int n, p;
   arma::vec norm_bounds;
+  // Largest diagonal magnitudes since the last fresh factorization.
+  arma::vec diagonal_scale;
 
   dptr
     /* upper triangular factor of the design matrix */
@@ -202,7 +204,8 @@ public:
   roll_cpp_worker(const arma::mat &X, const arma::vec &Y,
                   const arma::rowvec &sqrt_weights,
                   std::size_t fit_end)
-    : X_T(X.head_rows(fit_end).t()), Y(Y), sqrt_weights(sqrt_weights), n(fit_end), p(X.n_cols)
+    : X_T(X.head_rows(fit_end).t()), Y(Y), sqrt_weights(sqrt_weights), n(fit_end),
+      p(X.n_cols), diagonal_scale(p)
   {
     if(p > 0 && !sqrt_weights.empty()){
       for(std::size_t i = 0; i < fit_end; ++i){
@@ -241,9 +244,11 @@ public:
     }
     if(p > 0){
       factor_first_window(qr.memptr(), rows, p, qty.memptr(), c.get());
-      for(int j = 0; j < p; ++j)
+      for(int j = 0; j < p; ++j){
         std::copy_n(qr.colptr(j), j + 1,
                     R.get() + static_cast<std::size_t>(j) * p);
+        diagonal_scale[j] = std::abs(qr(j, j));
+      }
       std::copy_n(qty.memptr(), p, z.get());
     }
     ss_sqrt = rows > p ? arma::norm(qty.tail(rows - p), 2) : 0.;
@@ -342,13 +347,23 @@ public:
       }
   }
 
-  void recover_residual_norm(const std::size_t start, const std::size_t end,
-                             const bool need_residual_norm, const int rows) {
+  void recover_factor(const std::size_t start, const std::size_t end,
+                      const bool need_residual_norm, const int rows) {
     // A large decrease can amplify roundoff in the sum of squares, even
     // when the downdate succeeds. Roundoff can also dominate a small
     // residual norm across successive fits.
     constexpr double norm_drop_factor = 64.;
     constexpr double relative_cutoff_squared = 1e-12;
+    // A shrinking predictor can leave roundoff in both the diagonal
+    // and its column norm. Their ratio alone cannot detect lost rank.
+    for(int j = 0; j < p; ++j){
+      const double diagonal = std::abs(R[static_cast<std::size_t>(j) * p + j]);
+      if(diagonal < diagonal_scale[j] / norm_drop_factor){
+        factor_window(start, end, rows);
+        return;
+      }
+      diagonal_scale[j] = std::max(diagonal_scale[j], diagonal);
+    }
     if(ss_sqrt < ss_sqrt_scale / norm_drop_factor ||
        (need_residual_norm && get_ss() < relative_cutoff_squared * fitted_sum_squares(false)))
       factor_window(start, end, rows);
@@ -468,7 +483,10 @@ Rcpp::List roll_cpp(
 
   std::unique_ptr<roll_cpp_worker> worker;
   bool use_rolling_fit = false;
-  const bool need_residual_norm = do_compute_sigmas || do_compute_R_sqs || do_compute_vcov;
+  // Offset fits also need the near-exact fit safeguard for coefficients
+  // alone. A large intercept can otherwise obscure small slopes.
+  const bool need_residual_norm = has_offset || do_compute_sigmas ||
+    do_compute_R_sqs || do_compute_vcov;
 
   /* compute values */
   for(std::size_t i = 0; i < fit_end; i = idxs.end()){
@@ -515,7 +533,7 @@ Rcpp::List roll_cpp(
         if(old_start < start && !worker->downdate(old_start, start)){
           worker->factor_window(start, end, positive_count);
         } else
-          worker->recover_residual_norm(start, end, need_residual_norm, positive_count);
+          worker->recover_factor(start, end, need_residual_norm, positive_count);
       }
       use_rolling_fit = worker->has_full_rank(1e-6);
     } else
