@@ -26,12 +26,11 @@ measure <- function(p, mode) {
   design <- x[, seq_len(length.out = p), drop = FALSE]
   run <- function() {
     roll_regres.fit(x = design, y = y, width = width, weights = weights,
-                    offset = offset,
-                    do_compute = outputs[[mode]])
+                    offset = offset, do_compute = outputs[[mode]])
   }
   fit <- run()
-  # Check the first window and two later windows outside the timed calls.
-  for (end in width + c(0L, updates %/% 2L, updates)) {
+  # Check all five weight alignments and two later windows before timing.
+  for (end in width + c(0:4, updates %/% 2L, updates)) {
     rows <- (end - width + 1L):end
     ref <- if (weighted) {
       stats::lm.wfit(x = design[rows, ], y = y[rows], w = weights[rows],
