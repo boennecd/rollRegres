@@ -39,5 +39,10 @@ predictions for models with coefficients.
 }
 \examples{
 fit <- roll_regres(formula = mpg ~ wt, data = mtcars, width = 8L)
+# Show the dimensions for all original rows and all fitted windows.
+dim(x = predict(object = fit))
+# Show the first three windows for two new rows.
+predict(object = fit, newdata = mtcars[1:2, ])[, 1:3]
+# Select one window for each of the two rows.
 predict(object = fit, newdata = mtcars[1:2, ], window = c(8L, 10L))
 }

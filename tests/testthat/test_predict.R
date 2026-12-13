@@ -61,3 +61,20 @@ test_that("aliased predictors and a zero-column design follow the forecast contr
   expect_equal(unname(pred[, 1L]), c(10, 20))
   expect_equal(unname(predict(object = empty, window = 1:5)), c(NA, NA, 3:5))
 })
+
+test_that(desc = "rank and residual df follow expanding and rolling windows", code = {
+  d <- data.frame(x = c(1, 2, 3, 4, 4, 4, 4, 5, 6), y = c(2, 1, 3, 5, 4, 6, 8, 7, 9),
+                  w = c(1, 0, 2, 1, 1, 1, 1, 2, 0))
+  width <- 4L
+  for (rolling in c(FALSE, TRUE)) {
+    fit <- roll_regres(formula = y ~ x, data = d, width = width, weights = w,
+                       do_downdates = rolling, do_compute = c("rank", "df.residual"))
+    for (end in width:nrow(x = d)) {
+      start <- if (rolling) end - width + 1L else 1L
+      ref <- lm(formula = y ~ x, data = d[start:end, ], weights = w)
+      expect_identical(object = unname(obj = fit$rank[end]), expected = ref$rank)
+      expect_identical(object = unname(obj = fit$df.residual[end]),
+                       expected = df.residual(object = ref))
+    }
+  }
+})
