@@ -1,5 +1,7 @@
 # rollRegres 0.1.7
 
+* Rolling fits update wide design matrices faster and use less memory for
+  covariance matrices. Fits with offsets can also reuse the QR factorization.
 * Use `predict()` for predictions from all fitted windows or select one window per row.
 * Supply `offset` in either fit interface. Request `"rank"` and `"df.residual"`
   in `do_compute` for row-aligned window statistics.
@@ -15,7 +17,8 @@
 * Grouped forecasts use the preceding observed group's fit across gaps in
   group IDs.
 * Rolling fits rebuild the QR factorization when removing a high-leverage
-  observation makes the downdate unreliable.
+  observation makes the downdate unreliable. They also rebuild it when a
+  predictor loses most of its variation, so a window can detect a loss of rank.
 
 # rollRegres 0.1.6
 

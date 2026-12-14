@@ -356,3 +356,75 @@ test_that(desc = "unweighted coefficients agree with lm with and without optiona
     }
   }
 })
+
+test_that(desc = "wide rolling fits preserve the order of the QR rotations", code = {
+  set.seed(seed = 192)
+  x <- matrix(data = rnorm(n = 64L * 21L), nrow = 64L)
+  x[, 1L] <- 1
+  y <- rnorm(n = 64L)
+  # Include a partial block and several complete blocks of columns.
+  for (p in c(19L, 20L, 21L)) {
+    design <- x[, seq_len(length.out = p)]
+    fit <- roll_regres.fit(x = design, y = y, width = 48L, do_compute = "vcov")
+    for (end in 48:64) {
+      rows <- (end - 47L):end
+      ref <- stats::lm.fit(x = design[rows, ], y = y[rows])
+      variance <- sum(ref$residuals^2) / ref$df.residual
+      expect_equal(object = fit$coefs[end, ], expected = unname(obj = ref$coefficients),
+                   tolerance = 1e-11)
+      expect_equal(object = fit$vcov[, , end],
+                   expected = chol2inv(x = ref$qr$qr, size = p) * variance,
+                   tolerance = 1e-11)
+    }
+  }
+})
+
+test_that(desc = "offsets retain fresh QR accuracy for nearly collinear columns", code = {
+  i <- seq_len(length.out = 96L)
+  a <- sin(x = i)
+  delta <- 1e-5 * cos(x = 2 * i)
+  x <- cbind(1, a, a + delta)
+  off <- cos(x = i)
+  y <- off + 2 * a + delta + 1e-5 * sin(x = 3 * i)
+  fit <- roll_regres.fit(x = x, y = y, width = 48L, offset = off)
+  errors <- vapply(X = 48:96, FUN = function(end) {
+    rows <- (end - 47L):end
+    ref <- stats::lm.fit(x = x[rows, ], y = y[rows], offset = off[rows])
+    stopifnot(ref$rank == 3L)
+    max(abs(x = fit$coefs[end, ] - ref$coefficients))
+  }, FUN.VALUE = numeric(length = 1L))
+  expect_lt(object = errors[1L], expected = 1e-12)
+  expect_lt(object = max(errors[-1L]), expected = 1e-12)
+})
+
+test_that(desc = "a shrinking column loses rank when its last nonzero row leaves", code = {
+  i <- seq_len(length.out = 56L)
+  x <- cbind(1, ifelse(test = i < 31L, yes = 0.5^i, no = 0))
+  off <- i %% 7L
+  y <- off + cos(x = i)
+  for (offset in list(NULL, off)) {
+    fit <- roll_regres.fit(x = x, y = y, width = 16L, offset = offset,
+                           do_compute = c("rank", "vcov"))
+    for (end in c(16L, 30L, 45L, 46L, 56L)) {
+      rows <- (end - 15L):end
+      ref <- stats::lm.fit(x = x[rows, ], y = y[rows], offset = offset[rows])
+      expect_identical(object = fit$rank[end], expected = ref$rank)
+      expect_equal(object = fit$coefs[end, ], expected = unname(obj = ref$coefficients),
+                   tolerance = 1e-10)
+      if (ref$rank == 1L)
+        expect_true(object = all(is.na(x = fit$vcov[, 2L, end])))
+    }
+  }
+})
+
+test_that(desc = "offset fits protect small slopes for nearly constant responses", code = {
+  i <- seq_len(length.out = 128L)
+  x <- cbind(1, sin(x = i))
+  off <- i %% 7L
+  y <- 1e12 + off + 0.001 * sin(x = i) + 0.001 * cos(x = i)
+  fit <- roll_regres.fit(x = x, y = y, width = 16L, offset = off)
+  rows <- 57:72
+  ref <- stats::lm.fit(x = x[rows, ], y = y[rows], offset = off[rows])
+  expect_equal(object = fit$coefs[72L, 2L], expected = unname(obj = ref$coefficients[2L]),
+               tolerance = 1e-11)
+})

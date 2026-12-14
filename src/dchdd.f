@@ -118,7 +118,9 @@ c     blas ddot, dnrm2
 c
       integer i,ii,j
       double precision a,alpha,azeta,norm,dnrm2
-      double precision ddot,t,zeta,b,xx
+      integer first,last,k
+      integer, parameter :: block = 8
+      double precision ddot,t,zeta,b,work(block)
 c
 c     solve the system trans(r)*a = x, placing the result
 c     in the array s.
@@ -151,17 +153,29 @@ c
             alpha = scale*norm
    40    continue
 c
-c        apply the transformations to r.
+c        Start at each diagonal and rotate upwards. Above the
+c        diagonal block, rotate independent columns together.
 c
-         do 60 j = 1, p
-            xx = 0.0d0
-            do 50 ii = 1, j
-               i = j - ii + 1
-               t = c(i)*xx + s(i)*r(i,j)
-               r(i,j) = c(i)*r(i,j) - s(i)*xx
-               xx = t
-   50       continue
-   60    continue
+         do first = 1, p, block
+            last = min(first+block-1,p)
+            do j = first, last
+               k = j-first+1
+               work(k) = 0.0d0
+               do i = j, first, -1
+                  t = c(i)*work(k) + s(i)*r(i,j)
+                  r(i,j) = c(i)*r(i,j) - s(i)*work(k)
+                  work(k) = t
+               end do
+            end do
+            do i = first-1, 1, -1
+               do j = first, last
+                  k = j-first+1
+                  t = c(i)*work(k) + s(i)*r(i,j)
+                  r(i,j) = c(i)*r(i,j) - s(i)*work(k)
+                  work(k) = t
+               end do
+            end do
+         end do
 c
 c        if required, downdate z and rho.
 c

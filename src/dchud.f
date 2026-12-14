@@ -98,30 +98,34 @@ c
 c     extended blas drotg
 c     fortran dsqrt
 c
-      integer i,j,jm1
-      double precision azeta,scale
-      double precision t,xj,zeta
+      integer i,j,k,first,last
+      integer, parameter :: block = 8
+      double precision azeta,scale,t,zeta,work(block)
 c
-c     update r.
+c     Apply each previous rotation to independent columns together.
+c     Only the diagonal block needs the new rotations in sequence.
 c
-      do 30 j = 1, p
-         xj = x(j)
-c
-c        apply the previous rotations.
-c
-         jm1 = j - 1
-         if (jm1 .lt. 1) go to 20
-         do 10 i = 1, jm1
-            t = c(i)*r(i,j) + s(i)*xj
-            xj = c(i)*xj - s(i)*r(i,j)
-            r(i,j) = t
-   10    continue
-   20    continue
-c
-c        compute the next rotation.
-c
-         call drotg(r(j,j),xj,c(j),s(j))
-   30 continue
+      do first = 1, p, block
+         last = min(first+block-1,p)
+         work(1:last-first+1) = x(first:last)
+         do i = 1, first-1
+            do j = first, last
+               k = j-first+1
+               t = c(i)*r(i,j) + s(i)*work(k)
+               work(k) = c(i)*work(k) - s(i)*r(i,j)
+               r(i,j) = t
+            end do
+         end do
+         do j = first, last
+            k = j-first+1
+            do i = first, j-1
+               t = c(i)*r(i,j) + s(i)*work(k)
+               work(k) = c(i)*work(k) - s(i)*r(i,j)
+               r(i,j) = t
+            end do
+            call drotg(r(j,j),work(k),c(j),s(j))
+         end do
+      end do
 c
 c     if required, update z and rho.
 c
