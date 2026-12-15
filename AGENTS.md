@@ -23,3 +23,11 @@ Use `stats::lm()` as the reference for model behavior. Document how the
 package selects windows, aligns outputs, and differs from `stats::lm()`.
 Link to `stats::lm()` for shared statistical definitions. Include implementation
 details when they affect how callers use or interpret a result.
+
+# Benchmarks
+
+Use at least 5,000 updates after the first fit. With few updates, setup can
+dominate the timing. Test 4, 20, and 100 design columns, including the
+intercept. Time coefficients alone and all optional outputs together.
+Run each case with and without weights.
+Use `benchmark/rolling.R` to compare revisions on the same inputs.
