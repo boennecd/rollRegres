@@ -3,12 +3,17 @@
 # Add --weighted for unequal weights, --offset for offsets, or both.
 # Add --small to check the crossover for narrow designs.
 # Use one BLAS thread. The largest covariance array needs about 401 MiB.
-library(package = rollRegres)
+args <- commandArgs(trailingOnly = TRUE)
+paired <- "--compare" %in% args
+if (paired) {
+  library(package = rollRegres, lib.loc = args[2L])
+} else {
+  library(package = rollRegres)
+}
 
 width <- 256L
 updates <- 5000L
 n <- width + updates
-args <- commandArgs(trailingOnly = TRUE)
 with_offset <- "--offset" %in% args
 weighted <- "--weighted" %in% args
 outputs <- list(coefficients = character(),
@@ -50,7 +55,7 @@ measure <- function(p, mode) {
   }
   rm(fit)
   # Batch short calls to reduce timing noise.
-  batch <- if (p <= 5L) 10L else if (p <= 20L) 3L else 1L
+  batch <- if (p <= 8L) 10L else if (p <= 20L) 3L else 1L
   times <- replicate(n = 5L, expr = {
     gc()
     start <- microbenchmark::get_nanotime()
@@ -63,8 +68,17 @@ measure <- function(p, mode) {
              q75_ms = quantile(x = times, probs = 0.75, names = FALSE))
 }
 
-sizes <- if ("--small" %in% args) c(1L, 2L, 3L, 4L, 5L, 8L, 12L, 16L) else c(4L, 20L, 100L)
+sizes <- if ("--small" %in% args)
+  c(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 12L, 16L) else
+  c(4L, 20L, 100L)
+results <- list()
 for (p in sizes)
   for (mode in names(x = outputs))
-    print(x = measure(p = p, mode = mode), row.names = FALSE)
-print(x = sessionInfo())
+    results[[length(x = results) + 1L]] <- measure(p = p, mode = mode)
+results <- do.call(what = rbind, args = results)
+if (paired) {
+  saveRDS(object = results, file = args[3L])
+} else {
+  print(x = results, row.names = FALSE)
+  print(x = sessionInfo())
+}
