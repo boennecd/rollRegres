@@ -4,6 +4,7 @@
 #include "BLAS_LINPACK.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <sstream>
@@ -276,15 +277,21 @@ public:
                          end - start, z.get(), ss_sqrt, c.get(), s.get(), work.get());
   }
 
-  void set_coef(double *out) const {
+  bool set_coef(double *out) const {
+    const double cutoff = std::sqrt(std::numeric_limits<double>::epsilon());
     // Use DQRSL's descending subtraction order with contiguous rows.
     for(int i = p - 1; i >= 0; --i){
       const double *row = R.get() + static_cast<std::size_t>(i) * p;
       double value = z[i];
       for(int j = p - 1; j > i; --j)
         value -= row[j] * out[j];
+      // If subtraction loses more than half the significant digits,
+      // use lm's fresh fit and its BLAS rounding for this window.
+      if(std::abs(value) < cutoff * std::abs(z[i]))
+        return false;
       out[i] = value / row[i];
     }
+    return true;
   }
 
   void set_covariance(double *out, const double sigma_squared) const {
@@ -485,8 +492,12 @@ Rcpp::List roll_cpp(
       covariances.begin() + this_grp_start * covariance_size : nullptr;
     double sigma = NA_REAL, r_squared = NA_REAL;
     int rank = p;
+    if(use_rolling_fit && !worker->set_coef(coefficients)){
+      // The solve may have written some entries before detecting cancellation.
+      std::fill_n(coefficients, p, NA_REAL);
+      use_rolling_fit = false;
+    }
     if(use_rolling_fit){
-      worker->set_coef(coefficients);
       if(do_compute_sigmas || covariance){
         const double sigma_squared = worker->get_ss() / (positive_count - p);
         sigma = std::sqrt(sigma_squared);

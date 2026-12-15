@@ -17,7 +17,8 @@
 * Rolling and expanding fits store the QR factor by rows to speed up updates
   for wide models. Rolling fits rebuild it after a sharp drop in a diagonal
   entry or when removing a high-leverage observation makes a downdate
-  unreliable.
+  unreliable. When back substitution detects severe cancellation, the
+  fitter recomputes that window even if only coefficients are requested.
 
 # rollRegres 0.1.6
 
