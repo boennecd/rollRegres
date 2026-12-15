@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <limits>
 
 // Single-response QR updates. Store the upper triangle R by rows,
 // equivalently the lower triangle R' in BLAS column-major storage.
@@ -36,19 +35,16 @@ inline void rotate_row(double *ROLLREGRES_RESTRICT a, double *ROLLREGRES_RESTRIC
 }
 #undef ROLLREGRES_RESTRICT
 
-// The QR update consumes only r, c and s from DROTG. Scale by the
-// larger input (b on ties), so one squared term is exactly one.
-// Leave zero pairs and extreme scales to the linked BLAS.
+// DROTG for an entering row. Only the diagonal and rotation survive.
+// Defer to BLAS if squaring could overflow or lose relative precision.
 inline void givens(double &a, double b, double &c, double &s) {
-  const bool first = std::abs(a) > std::abs(b);
-  const double scale = first ? a : b;
-  constexpr double tiny = std::numeric_limits<double>::min();
-  if(!(std::abs(scale) >= tiny && std::abs(scale) <= 1. / tiny)) {
+  const double scale = std::max(std::abs(a), std::abs(b));
+  if(!(scale >= 1e-150 && scale <= 1e150)) {
     F77_CALL(drotg)(&a, &b, &c, &s);
     return;
   }
-  const double ratio = (first ? b : a) / scale;
-  const double r = scale * std::sqrt(1. + ratio * ratio);
+  const double sign = std::abs(a) > std::abs(b) ? a : b;
+  const double r = std::copysign(std::sqrt(a * a + b * b), sign);
   c = a / r;
   s = b / r;
   a = r;
