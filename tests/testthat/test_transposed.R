@@ -97,3 +97,22 @@ test_that(desc = "opposing products cancel as in a fresh fit", code = {
   expect_equal(object = fit$coefs[6L, ], expected = unname(obj = ref$coefficients),
                tolerance = 1e-12)
 })
+
+test_that(desc = "rotations handle predictors whose squares underflow or overflow", code = {
+  # The first update pairs equal magnitudes. Later updates include a zero.
+  values <- c(1, 0, 0, 0, -1, 2, -3, 0, 4)
+  y <- c(2, 1, -3, 4, 5, 1, -2, 3, 7)
+  for (scale in c(1e-200, 1, 1e200)) {
+    x <- matrix(data = scale * values, ncol = 1L)
+    fit <- roll_regres.fit(x = x, y = y, width = 4L, do_downdates = FALSE)
+    for (end in 4:9) {
+      rows <- seq_len(length.out = end)
+      ref <- stats::lm.fit(x = x[rows, , drop = FALSE], y = y[rows])
+      expect_identical(object = ref$rank, expected = 1L)
+      # Compare on the original predictor scale so tiny coefficients count.
+      expect_equal(object = scale * fit$coefs[end, 1L],
+                   expected = scale * unname(obj = ref$coefficients),
+                   tolerance = 1e-13, info = paste("scale", scale, "endpoint", end))
+    }
+  }
+})
