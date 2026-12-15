@@ -21,8 +21,5 @@ jobs:
           sysctl -n machdep.cpu.brand_string
           test "$(uname -m)" = arm64
           Rscript --vanilla -e 'install.packages(pkgs = c("checkmate", "Rcpp", "RcppArmadillo", "microbenchmark"), repos = "https://cloud.r-project.org", type = "binary")'
-      - name: Alternate complete fits between installed versions
-        run: |
-          sed '/^measure_revision <-/,$d' benchmark/compare.R > paired.R
-          cat benchmark/paired-drotg.R >> paired.R
-          Rscript --vanilla paired.R
+      - name: Compare BLAS and guarded inline rotations across design widths
+        run: Rscript --vanilla benchmark/drotg.R
