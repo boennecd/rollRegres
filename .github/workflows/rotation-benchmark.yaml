@@ -6,16 +6,11 @@ permissions:
   contents: read
 jobs:
   benchmark:
-    strategy:
-      fail-fast: false
-      matrix:
-        version: [scaled, direct]
     runs-on: macos-latest
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ matrix.version == 'scaled' && 'c207a459bd3198165f65cc09c027a846bc7016b7' || '8f0ee764471a73ab3d8d20ffa2c25b8ecdc8c3ed' }}
           fetch-depth: 0
           persist-credentials: false
       - uses: r-lib/actions/setup-r@v2
@@ -26,5 +21,8 @@ jobs:
           sysctl -n machdep.cpu.brand_string
           test "$(uname -m)" = arm64
           Rscript --vanilla -e 'install.packages(pkgs = c("checkmate", "Rcpp", "RcppArmadillo", "microbenchmark"), repos = "https://cloud.r-project.org", type = "binary")'
-      - name: Run paired full-package comparison
-        run: Rscript --vanilla benchmark/compare.R --drotg --small
+      - name: Alternate complete fits between installed versions
+        run: |
+          sed '/^measure_revision <-/,$d' benchmark/compare.R > paired.R
+          cat benchmark/paired-drotg.R >> paired.R
+          Rscript --vanilla paired.R
