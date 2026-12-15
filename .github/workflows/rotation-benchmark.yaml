@@ -22,4 +22,4 @@ jobs:
           test "$(uname -m)" = arm64
           Rscript --vanilla -e 'install.packages(pkgs = c("checkmate", "Rcpp", "RcppArmadillo", "microbenchmark"), repos = "https://cloud.r-project.org", type = "binary")'
       - name: Compare BLAS and guarded inline rotations across design widths
-        run: Rscript --vanilla benchmark/drotg.R --revised --diagnose
+        run: Rscript --vanilla benchmark/drotg.R --revised

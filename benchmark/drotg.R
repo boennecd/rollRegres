@@ -105,7 +105,7 @@ time_batch <- function(batch) {
 compare <- function() {
   keep_cutoff <- "--as-pr" %in% args
   revised <- "--revised" %in% args
-  candidate <- if (revised) "57321fda39b7d2b234e1cc12f396dfa79ea1cb43" else
+  candidate <- if (revised) "662a35ef0a6cce6d861a8b2424adc331fe01babf" else
     "9428ce1923cbac6505cfcc0a692abbf0f16b9d89"
   paths <- c(build(sha = "547da3057cb095f389b374f61b84f704e5d11b61", remove_cutoff = FALSE),
              build(sha = candidate, remove_cutoff = !keep_cutoff && !revised))
