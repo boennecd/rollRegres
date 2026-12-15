@@ -25,6 +25,6 @@ jobs:
         run: |
           sysctl -n machdep.cpu.brand_string
           test "$(uname -m)" = arm64
-          Rscript --vanilla -e 'install.packages(pkgs = c("checkmate", "Rcpp", "RcppArmadillo", "microbenchmark"))'
+          Rscript --vanilla -e 'install.packages(pkgs = c("checkmate", "Rcpp", "RcppArmadillo", "microbenchmark"), repos = "https://cloud.r-project.org", type = "binary")'
       - name: Run paired full-package comparison
         run: Rscript --vanilla benchmark/compare.R --drotg --small
