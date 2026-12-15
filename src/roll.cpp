@@ -325,7 +325,9 @@ public:
 
   bool small_residual() const {
     // At ordinary scales compare squared norms without a square root.
-    if(ss_sqrt >= 1e-150 && ss_sqrt <= 1e150)
+    // Keep the upper bound below 1e-6 * sqrt(DBL_MAX). If the fitted
+    // sum of squares overflows in this range, a refit is warranted.
+    if(ss_sqrt >= 1e-150 && ss_sqrt <= 1e148)
       return get_ss() < 1e-12 * fitted_sum_squares(false);
 
     // Squaring both norms could give 0 < 0 or Inf < Inf. Accumulate
