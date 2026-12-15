@@ -323,13 +323,25 @@ public:
       }
   }
 
+  bool small_residual() const {
+    // At ordinary scales compare squared norms without a square root.
+    if(ss_sqrt >= 1e-150 && ss_sqrt <= 1e150)
+      return get_ss() < 1e-12 * fitted_sum_squares(false);
+
+    // Squaring both norms could give 0 < 0 or Inf < Inf. Accumulate
+    // the fitted norm with scaling and compare the norms directly.
+    double fitted = 0.;
+    for(int j = 0; j < p; ++j)
+      fitted = std::hypot(fitted, z[j]);
+    return fitted > 0. && ss_sqrt / fitted < 1e-6;
+  }
+
   void recover_factor(const std::size_t start, const std::size_t end,
                       const int rows) {
     // A large decrease can amplify roundoff in the sum of squares, even
     // when the downdate succeeds. Roundoff can also dominate a small
     // residual norm across successive fits.
     constexpr double norm_drop_factor = 64.;
-    constexpr double relative_cutoff_squared = 1e-12;
     // A shrinking predictor can leave roundoff in both the diagonal
     // and its column norm. Their ratio alone cannot detect lost rank.
     for(int j = 0; j < p; ++j){
@@ -343,8 +355,7 @@ public:
     // A small residual relative to the response can also mean that
     // rounding in the rotations dominates a slope. Protect coefficients
     // even when the caller did not request residual statistics.
-    if(ss_sqrt < ss_sqrt_scale / norm_drop_factor ||
-       get_ss() < relative_cutoff_squared * fitted_sum_squares(false))
+    if(ss_sqrt < ss_sqrt_scale / norm_drop_factor || small_residual())
       factor_window(start, end, rows);
   }
 

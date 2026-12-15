@@ -141,3 +141,19 @@ test_that(desc = "a large response mean cannot hide a change in the slope", code
     }
   }
 })
+
+test_that(desc = "slope recovery works when squared norms underflow or overflow", code = {
+  i <- seq_len(length.out = 15L)
+  for (scale in c(1e-185, 1e180)) {
+    dat <- data.frame(x = (scale * 1e-3) * sin(x = i),
+                      y = scale * (1e12 + 0.001 * cos(x = 2 * i)))
+    fit <- roll_regres(formula = y ~ x, data = dat, width = 7L)
+    for (end in 7:15) {
+      ref <- stats::lm(formula = y ~ x, data = dat[(end - 6L):end, ])
+      expect_identical(object = ref$rank, expected = 2L)
+      expect_equal(object = coef(object = fit)[end, "x"],
+                   expected = unname(obj = coef(object = ref)["x"]),
+                   tolerance = 1e-11, info = paste("scale", scale, "endpoint", end))
+    }
+  }
+})

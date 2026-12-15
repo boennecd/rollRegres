@@ -1,7 +1,7 @@
 # From a full checkout, run Rscript --vanilla benchmark/compare.R
 # Add --small to test 1 through 8, 12 and 16 columns. Requires Git, R's
 # package build tools, the package dependencies and microbenchmark.
-# Add --drotg to isolate the rotation change against the BLAS version of #26.
+# Add --drotg to compare HEAD with the BLAS version of #26.
 # Both builds use the active compiler flags. Only committed changes are timed.
 flags <- commandArgs(trailingOnly = TRUE)
 stopifnot(all(flags %in% c("--small", "--drotg")))
