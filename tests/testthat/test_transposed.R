@@ -42,3 +42,16 @@ test_that(desc = "a shrinking column loses rank when its last nonzero row leaves
     }
   }
 })
+
+test_that(desc = "opposing products cancel as in a fresh fit", code = {
+  # The first transformed response is zero. Fusing one subtraction can
+  # leave a rounding error that division by the small diagonal magnifies.
+  x <- rbind(c(1e-16, 1.1, -1.1), c(0, 1, 0), c(0, 0, 1),
+             matrix(data = 0, nrow = 3L, ncol = 3L))
+  y <- c(0, 10, 10, 1, 2, 3)
+  ref <- stats::lm.fit(x = x, y = y)
+  fit <- roll_regres.fit(x = x, y = y, width = 6L)
+  expect_identical(object = ref$rank, expected = 3L)
+  expect_equal(object = fit$coefs[6L, ], expected = unname(obj = ref$coefficients),
+               tolerance = 1e-12)
+})

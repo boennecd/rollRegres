@@ -283,11 +283,15 @@ public:
     for(int i = p - 1; i >= 0; --i){
       const double *row = R.get() + static_cast<std::size_t>(i) * p;
       double value = z[i];
-      for(int j = p - 1; j > i; --j)
+      // Opposing terms can cancel even when z[i] starts at zero.
+      double peak = std::abs(value);
+      for(int j = p - 1; j > i; --j){
         value -= row[j] * out[j];
-      // If subtraction loses more than half the significant digits,
-      // use lm's fresh fit and its BLAS rounding for this window.
-      if(std::abs(value) < cutoff * std::abs(z[i]))
+        peak = std::max(peak, std::abs(value));
+      }
+      // A drop of half the significant digits can expose differences
+      // between fused operations and lm's BLAS rounding. Refit this window.
+      if(std::abs(value) < cutoff * peak)
         return false;
       out[i] = value / row[i];
     }
