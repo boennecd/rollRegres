@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 
 // Single-response QR updates. Store the upper triangle R by rows,
 // equivalently the lower triangle R' in BLAS column-major storage.
@@ -35,6 +36,24 @@ inline void rotate_row(double *ROLLREGRES_RESTRICT a, double *ROLLREGRES_RESTRIC
 }
 #undef ROLLREGRES_RESTRICT
 
+// The QR update consumes only r, c and s from DROTG. Scale by the
+// larger input (b on ties), so one squared term is exactly one.
+// Leave zero pairs and extreme scales to the linked BLAS.
+inline void givens(double &a, double b, double &c, double &s) {
+  const bool first = std::abs(a) > std::abs(b);
+  const double scale = first ? a : b;
+  constexpr double tiny = std::numeric_limits<double>::min();
+  if(!(std::abs(scale) >= tiny && std::abs(scale) <= 1. / tiny)) {
+    F77_CALL(drotg)(&a, &b, &c, &s);
+    return;
+  }
+  const double ratio = (first ? b : a) / scale;
+  const double r = scale * std::sqrt(1. + ratio * ratio);
+  c = a / r;
+  s = b / r;
+  a = r;
+}
+
 template<class Size>
 inline void update(double *r, Size columns, const double *x, double *z, double y,
                    double &rho, double *c, double *s, double *work) {
@@ -42,7 +61,10 @@ inline void update(double *r, Size columns, const double *x, double *z, double y
   std::copy_n(x, p, work);
   for(int i = 0; i < p; ++i) {
     double *row = r + static_cast<std::size_t>(i) * p;
-    F77_CALL(drotg)(row + i, work + i, c + i, s + i);
+    if(p <= 6)
+      givens(row[i], work[i], c[i], s[i]);
+    else
+      F77_CALL(drotg)(row + i, work + i, c + i, s + i);
     rotate_row(row + i + 1, work + i + 1, p - i - 1, c[i], s[i]);
     rotate(z[i], y, c[i], s[i]);
   }
