@@ -28,24 +28,26 @@ install_revision <- function(sha) {
   lib
 }
 
-measure_revision <- function(lib, weight_flag) {
+measure_revision <- function(lib, case_flags) {
   result <- tempfile(fileext = ".rds")
   status <- system2(command = file.path(bin, "Rscript"),
                     args = c("--vanilla", "benchmark/rolling.R", "--compare",
                              shQuote(string = lib), shQuote(string = result),
-                             flags, weight_flag))
+                             flags, case_flags))
   if (status != 0L) stop("Benchmark failed in ", lib)
   readRDS(file = result)
 }
 
 original <- install_revision(sha = base)
 candidate <- install_revision(sha = head_sha)
-cat("Each fit starts with 256 rows and moves the window 5,000 times.\n")
+cat("Each fit starts with 256 rows and runs 5,000 updates.\n")
+cat("Rolling fits run 5,000 downdates. Expanding fits run none.\n")
 cat("Median milliseconds per fit. Speedup > 1 favors the candidate.\n")
-for (weight_flag in list(character(), "--weighted")) {
-  before <- measure_revision(lib = original, weight_flag = weight_flag)
-  after <- measure_revision(lib = candidate, weight_flag = weight_flag)
-  keys <- c("columns", "output", "weighted")
+for (case_flags in list(character(), "--weighted", "--expanding",
+                        c("--expanding", "--weighted"))) {
+  before <- measure_revision(lib = original, case_flags = case_flags)
+  after <- measure_revision(lib = candidate, case_flags = case_flags)
+  keys <- c("columns", "output", "downdates", "weighted")
   stopifnot(identical(x = before[keys], y = after[keys]))
   print(x = data.frame(before[keys], base_ms = before$median_ms,
                        candidate_ms = after$median_ms,
