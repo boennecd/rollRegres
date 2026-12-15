@@ -9,18 +9,6 @@
 #include <sstream>
 #include <array>
 
-static constexpr int i_one = 1L;
-
-extern "C" {
-  void F77_NAME(dchud)(
-      double*, const int*, const int*, const double*, double*, const int*,
-      const int*, const double*, double*,
-      double*, double*);
-  void F77_NAME(dchdd)(
-      double*, const int*, const int*, const double*, double*, const int*,
-      const int*, const double*, double*, double*, double*, int*);
-}
-
 inline double dot(const double *x, const double *y, const unsigned int p){
   double out = 0;
   for(unsigned int j = 0; j < p; ++j, ++x, ++y)
@@ -174,13 +162,15 @@ class roll_cpp_worker {
   const arma::vec &Y;
   const arma::rowvec &sqrt_weights;
   const int n, p;
+  arma::vec norm_bounds, diagonal_scale;
 
   dptr
-    /* upper triangular factor of the design matrix */
+    /* upper triangular R stored by rows */
     R     = dptr(new double[X_T.n_rows * X_T.n_rows]()),
     /* contains the first p elements of Q^\top y */
     z     = dptr(new double[p]()),
-    /* needed in Fortran calls */
+    /* Reuse the scratch row and Givens rotations across windows. */
+    work  = dptr(new double[p]),
     s     = dptr(new double[p]),
     c     = dptr(new double[p]);
 
@@ -201,7 +191,8 @@ public:
   roll_cpp_worker(const arma::mat &X, const arma::vec &Y,
                   const arma::rowvec &sqrt_weights,
                   std::size_t fit_end)
-    : X_T(X.head_rows(fit_end).t()), Y(Y), sqrt_weights(sqrt_weights), n(fit_end), p(X.n_cols)
+    : X_T(X.head_rows(fit_end).t()), Y(Y), sqrt_weights(sqrt_weights), n(fit_end),
+      p(X.n_cols), diagonal_scale(p)
   {
     if(p > 0 && !sqrt_weights.empty()){
       for(std::size_t i = 0; i < fit_end; ++i){
@@ -215,6 +206,8 @@ public:
       if(!X_T.is_finite())
         Rcpp::stop("The weighted design must be finite.");
     }
+    // Bound every window's column norms once, after weighting.
+    norm_bounds = std::sqrt(n) * arma::max(arma::abs(X_T), 1);
   }
 
   void factor_window(const std::size_t start, const std::size_t end, const int rows) {
@@ -237,9 +230,11 @@ public:
     }
     if(p > 0){
       factor_first_window(qr.memptr(), rows, p, qty.memptr(), c.get());
-      for(int j = 0; j < p; ++j)
-        std::copy_n(qr.colptr(j), j + 1,
-                    R.get() + static_cast<std::size_t>(j) * p);
+      for(int j = 0; j < p; ++j){
+        for(int i = 0; i <= j; ++i)
+          R[static_cast<std::size_t>(i) * p + j] = qr(i, j);
+        diagonal_scale[j] = std::abs(qr(j, j));
+      }
       std::copy_n(qty.memptr(), p, z.get());
     }
     ss_sqrt = rows > p ? arma::norm(qty.tail(rows - p), 2) : 0.;
@@ -249,8 +244,14 @@ public:
   bool has_full_rank(double tolerance) const {
     // Test the diagonal against the original column norm, as in lm's QR.
     for(int col = 0; col < p; ++col){
-      const arma::vec column(R.get() + static_cast<std::size_t>(col) * p, col + 1, false);
-      if(!(std::abs(column[col]) > tolerance * arma::norm(column, 2)))
+      const double diagonal = std::abs(R[static_cast<std::size_t>(col) * p + col]);
+      // Only gather a strided column near the cutoff or for unusual scales.
+      if(std::isfinite(diagonal) && diagonal > 2. * tolerance * norm_bounds[col])
+        continue;
+      for(int i = 0; i <= col; ++i)
+        work[i] = R[static_cast<std::size_t>(i) * p + col];
+      const arma::vec column(work.get(), col + 1, false);
+      if(!(diagonal > tolerance * arma::norm(column, 2)))
         return false;
     }
     return true;
@@ -261,14 +262,8 @@ public:
   {
     check_start_end(start, end);
 
-    const double *X_t_p, *y_p;
-    unsigned int k;
-
-    for(k = start, X_t_p = X_T.begin() + start * p, y_p = Y.memptr() + start;
-        k < end; ++k, X_t_p += p, ++y_p)
-      F77_CALL(dchud)(
-          R.get(), &p, &p, X_t_p,
-          z.get(), &p, &i_one, y_p, &ss_sqrt, &c[0], &s[0]);
+    update_rows(R.get(), p, X_T.colptr(start), Y.memptr() + start, end - start,
+                z.get(), ss_sqrt, c.get(), s.get(), work.get());
     ss_sqrt_scale = std::max(ss_sqrt_scale, ss_sqrt);
   }
 
@@ -277,38 +272,19 @@ public:
   {
     check_start_end(start, end);
 
-    const double *X_t_p, *y_p;
-    unsigned int k;
-    int info;
-
-    for(k = start, X_t_p = X_T.begin() + start * p, y_p = Y.memptr() + start;
-        k < end; ++k, X_t_p += p, ++y_p){
-      F77_CALL(dchdd)(
-          R.get(), &p, &p, X_t_p,
-          z.get(), &p, &i_one, y_p, &ss_sqrt, &c[0], &s[0], &info);
-
-      // With info = -1, R still describes the window before the row removal.
-      // With info = 1, dchdd updated R and z, so we can compute the coefficients.
-      // Roundoff can prevent the residual norm downdate near an exact fit.
-      // dchdd then sets ss_sqrt to -1, which requests a fresh factorization
-      // if the caller needs the residual norm.
-      if(info < 0)
-        return false;
-      // The product of cosines is sqrt(1 - leverage). Near unit leverage,
-      // roundoff can hide a loss of rank or leave an inaccurate factor.
-      if(std::accumulate(c.get(), c.get() + p, 1.,
-                         [](double a, double b){ return a * b; }) < 0.1)
-        return false;
-    }
-    return true;
+    return downdate_rows(R.get(), p, X_T.colptr(start), Y.memptr() + start,
+                         end - start, z.get(), ss_sqrt, c.get(), s.get(), work.get());
   }
 
-  void set_coef(double *out) {
-    /* copy first elements of Q^\top y */
-    for(int j = 0; j < p; ++j)
-      *(out + j) = z[j];
-
-    solve_coefficients(R.get(), p, out);
+  void set_coef(double *out) const {
+    // Use DQRSL's descending subtraction order with contiguous rows.
+    for(int i = p - 1; i >= 0; --i){
+      const double *row = R.get() + static_cast<std::size_t>(i) * p;
+      double value = z[i];
+      for(int j = p - 1; j > i; --j)
+        value -= row[j] * out[j];
+      out[i] = value / row[i];
+    }
   }
 
   void set_covariance(double *out, const double sigma_squared) const {
@@ -318,8 +294,11 @@ public:
       return;
     }
 
-    // DPOTRI overwrites the factor. Keep R for later window updates.
-    std::copy_n(R.get(), size, out);
+    // Copy directly into the output in DPOTRI's original upper layout.
+    // The lower path has a different rounding order on some BLAS builds.
+    for(std::size_t col = 0; col < static_cast<std::size_t>(p); ++col)
+      for(std::size_t row = 0; row <= col; ++row)
+        out[row + col * p] = R[row * p + col];
     const int info = invert_crossproduct(out, p);
     if(info != 0)
       throw std::runtime_error("'dpotri' failed with code " + std::to_string(info));
@@ -333,13 +312,23 @@ public:
       }
   }
 
-  void recover_residual_norm(const std::size_t start, const std::size_t end,
-                             const bool need_residual_norm, const int rows) {
+  void recover_factor(const std::size_t start, const std::size_t end,
+                      const bool need_residual_norm, const int rows) {
     // A large decrease can amplify roundoff in the sum of squares, even
     // when the downdate succeeds. Roundoff can also dominate a small
     // residual norm across successive fits.
     constexpr double norm_drop_factor = 64.;
     constexpr double relative_cutoff_squared = 1e-12;
+    // A shrinking predictor can leave roundoff in both the diagonal
+    // and its column norm. Their ratio alone cannot detect lost rank.
+    for(int j = 0; j < p; ++j){
+      const double diagonal = std::abs(R[static_cast<std::size_t>(j) * p + j]);
+      if(diagonal < diagonal_scale[j] / norm_drop_factor){
+        factor_window(start, end, rows);
+        return;
+      }
+      diagonal_scale[j] = std::max(diagonal_scale[j], diagonal);
+    }
     if(ss_sqrt < ss_sqrt_scale / norm_drop_factor ||
        (need_residual_norm && get_ss() < relative_cutoff_squared * fitted_sum_squares(false)))
       factor_window(start, end, rows);
@@ -485,7 +474,7 @@ Rcpp::List roll_cpp(
         if(old_start < start && !worker->downdate(old_start, start)){
           worker->factor_window(start, end, positive_count);
         } else
-          worker->recover_residual_norm(start, end, need_residual_norm, positive_count);
+          worker->recover_factor(start, end, need_residual_norm, positive_count);
       }
       use_rolling_fit = worker->has_full_rank(1e-6);
     } else
