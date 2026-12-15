@@ -100,9 +100,10 @@ test_that(desc = "opposing products cancel as in a fresh fit", code = {
 
 test_that(desc = "rotations handle predictors whose squares underflow or overflow", code = {
   # The first update pairs equal magnitudes. Later updates include a zero.
+  # At 1e-160 the square is nonzero but has only a few significant digits.
   values <- c(1, 0, 0, 0, -1, 2, -3, 0, 4)
   y <- c(2, 1, -3, 4, 5, 1, -2, 3, 7)
-  for (scale in c(1e-200, 1, 1e200)) {
+  for (scale in c(1e-200, 1e-160, 1, 1e200)) {
     x <- matrix(data = scale * values, ncol = 1L)
     fit <- roll_regres.fit(x = x, y = y, width = 4L, do_downdates = FALSE)
     for (end in 4:9) {
