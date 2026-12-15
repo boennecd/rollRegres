@@ -117,3 +117,27 @@ test_that(desc = "rotations handle predictors whose squares underflow or overflo
     }
   }
 })
+
+test_that(desc = "a large response mean cannot hide a change in the slope", code = {
+  i <- seq_len(length.out = 15L)
+  dat <- data.frame(x = sin(x = i), y = 1e12 + 0.001 * cos(x = 2 * i))
+  for (w in list(NULL, i^2 / 3)) {
+    for (rolling in c(TRUE, FALSE)) {
+      basic <- roll_regres(formula = y ~ x, data = dat, weights = w, width = 7L,
+                           do_downdates = rolling)
+      with_sigma <- roll_regres(formula = y ~ x, data = dat, weights = w, width = 7L,
+                                do_downdates = rolling, do_compute = "sigmas")
+      label <- paste("weighted", !is.null(w), "rolling", rolling)
+      expect_identical(object = coef(object = basic), expected = coef(object = with_sigma),
+                       info = label)
+      for (end in 7:15) {
+        rows <- if (rolling) (end - 6L):end else seq_len(length.out = end)
+        ref <- stats::lm(formula = y ~ x, data = dat[rows, ], weights = w[rows])
+        # A joint relative tolerance would be dominated by the 1e12 intercept.
+        expect_equal(object = coef(object = basic)[end, "x"],
+                     expected = unname(obj = coef(object = ref)["x"]),
+                     tolerance = 1e-11, info = paste(label, "endpoint", end))
+      }
+    }
+  }
+})

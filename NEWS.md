@@ -19,6 +19,9 @@
   entry or when removing a high-leverage observation makes a downdate
   unreliable. When back substitution detects severe cancellation, the
   fitter recomputes that window even if only coefficients are requested.
+* Requesting residual statistics no longer changes the coefficients for
+  nearly constant responses. The fitter also checks for small residuals
+  when computing coefficients alone.
 
 # rollRegres 0.1.6
 
