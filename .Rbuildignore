@@ -9,3 +9,4 @@ tmp\.txt$
 ^\.github$
 ^AGENTS[.]md$
 ^benchmark$
+^[.]git$
