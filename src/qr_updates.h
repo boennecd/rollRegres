@@ -57,10 +57,7 @@ inline void update(double *r, Size columns, const double *x, double *z, double y
   std::copy_n(x, p, work);
   for(int i = 0; i < p; ++i) {
     double *row = r + static_cast<std::size_t>(i) * p;
-    if(p <= 6)
-      givens(row[i], work[i], c[i], s[i]);
-    else
-      F77_CALL(drotg)(row + i, work + i, c + i, s + i);
+    givens(row[i], work[i], c[i], s[i]);
     rotate_row(row + i + 1, work + i + 1, p - i - 1, c[i], s[i]);
     rotate(z[i], y, c[i], s[i]);
   }
