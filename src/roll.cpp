@@ -323,8 +323,18 @@ public:
       }
   }
 
-  bool small_residual() const {
+  bool small_residual(const bool need_residual_norm) const {
     constexpr double tolerance = 1e-6;
+    if(!need_residual_norm){
+      // With an intercept z[0] is the scaled mean. Refit when it dwarfs
+      // both the slopes' contributions and the residual norm.
+      const double cutoff = tolerance * std::abs(z[0]);
+      return p > 1 && ss_sqrt < cutoff &&
+        std::all_of(z.get() + 1, z.get() + p, [cutoff](double value){
+          return std::abs(value) < cutoff;
+        });
+    }
+
     // Keep the squared residual normal. Below the upper bound, overflow
     // of the fitted sum of squares implies that we need a refit.
     const double lower = std::sqrt(std::numeric_limits<double>::min());
@@ -341,7 +351,7 @@ public:
   }
 
   void recover_factor(const std::size_t start, const std::size_t end,
-                      const int rows) {
+                      const bool need_residual_norm, const int rows) {
     // A large decrease can amplify roundoff in the sum of squares, even
     // when the downdate succeeds. Roundoff can also dominate a small
     // residual norm across successive fits.
@@ -356,10 +366,8 @@ public:
       }
       diagonal_scale[j] = std::max(diagonal_scale[j], diagonal);
     }
-    // A small residual relative to the response can also mean that
-    // rounding in the rotations dominates a slope. Protect coefficients
-    // even when the caller did not request residual statistics.
-    if(ss_sqrt < ss_sqrt_scale / norm_drop_factor || small_residual())
+    if(ss_sqrt < ss_sqrt_scale / norm_drop_factor ||
+       small_residual(need_residual_norm))
       factor_window(start, end, rows);
   }
 
@@ -461,6 +469,7 @@ Rcpp::List roll_cpp(
 
   std::unique_ptr<roll_cpp_worker> worker;
   bool use_rolling_fit = false;
+  const bool need_residual_norm = do_compute_sigmas || do_compute_R_sqs || do_compute_vcov;
 
   /* compute values */
   for(std::size_t i = 0; i < fit_end; i = idxs.end()){
@@ -502,7 +511,7 @@ Rcpp::List roll_cpp(
         if(old_start < start && !worker->downdate(old_start, start)){
           worker->factor_window(start, end, positive_count);
         } else
-          worker->recover_factor(start, end, positive_count);
+          worker->recover_factor(start, end, need_residual_norm, positive_count);
       }
       use_rolling_fit = worker->has_full_rank(1e-6);
     } else

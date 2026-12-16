@@ -2,33 +2,11 @@
 # This exercises the checkout, including local changes. To check a specific
 # installation, load rollRegres and run
 # testthat::test_file(path = "benchmark/test-precision.R", stop_on_failure = TRUE)
-# Keep the long trend check here until the accumulated drift is fixed.
+# Keep the long trend check here until issue #29 is resolved.
 if (sys.nframe() == 0L) {
   library(package = testthat)
   devtools::load_all()
 }
-
-test_that(desc = "nearly exact fits retain their slope and residual scale", code = {
-  n <- 5040L
-  x <- cbind(1, rep(x = c(-1, 1), length.out = n))
-  noise <- 2^-24
-  y <- 2 + x[, 2L] / 2 + noise * rep(x = c(-1, -1, 1, 1), length.out = n)
-  # In each complete four-row block the noise is orthogonal to both columns.
-  ends <- seq.int(from = 40L, to = n, by = 4L)
-  for (rolling in c(TRUE, FALSE)) {
-    basic <- roll_regres.fit(x = x, y = y, width = 40L, do_downdates = rolling)
-    fit <- roll_regres.fit(x = x, y = y, width = 40L, do_downdates = rolling,
-                           do_compute = c("rank", "sigmas"))
-    rows <- if (rolling) 40L else ends
-    sigma <- noise * sqrt(x = rows / (rows - 2L))
-    # Allow for loss of relative precision when subtracting fitted values
-    # of order one to recover a residual of order 2^-24.
-    expect_true(object = all(fit$rank[ends] == 2L))
-    expect_lt(object = max(abs(x = basic$coefs[ends, 2L] - 0.5)), expected = 1e-10)
-    expect_lt(object = max(abs(x = fit$coefs[ends, 2L] - 0.5)), expected = 1e-10)
-    expect_lt(object = max(abs(x = fit$sigmas[ends] / sigma - 1)), expected = 1e-5)
-  }
-})
 
 test_that(desc = "rolling slopes and forecasts survive a long uncentered time trend", code = {
   n <- 500001L

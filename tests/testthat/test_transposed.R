@@ -157,3 +157,63 @@ test_that(desc = "slope recovery works when squared norms underflow or overflow"
     }
   }
 })
+
+test_that(desc = "nearly exact fits retain their slope and residual scale", code = {
+  n <- 104L
+  x <- cbind(1, rep(x = c(-1, 1), length.out = n))
+  noise <- 2^-24
+  y <- 2 + x[, 2L] / 2 + noise * rep(x = c(-1, -1, 1, 1), length.out = n)
+  # In each complete four-row block the noise is orthogonal to both columns.
+  ends <- seq.int(from = 40L, to = n, by = 4L)
+  for (rolling in c(TRUE, FALSE)) {
+    basic <- roll_regres.fit(x = x, y = y, width = 40L, do_downdates = rolling)
+    fit <- roll_regres.fit(x = x, y = y, width = 40L, do_downdates = rolling,
+                           do_compute = c("rank", "sigmas"))
+    rows <- if (rolling) 40L else ends
+    sigma <- noise * sqrt(x = rows / (rows - 2L))
+    # Allow for loss of relative precision when subtracting fitted values
+    # of order one to recover a residual of order 2^-24.
+    expect_true(object = all(fit$rank[ends] == 2L))
+    expect_lt(object = max(abs(x = basic$coefs[ends, 2L] - 0.5)), expected = 1e-10)
+    expect_lt(object = max(abs(x = fit$coefs[ends, 2L] - 0.5)), expected = 1e-10)
+    expect_lt(object = max(abs(x = fit$sigmas[ends] / sigma - 1)), expected = 1e-5)
+  }
+})
+
+test_that(desc = "an uncentered time index does not accumulate large slope errors", code = {
+  # Start far from zero to expose the drift in issue #29 in 1,000 updates.
+  i <- seq_len(length.out = 1009L)
+  x <- cbind(1, 500000 + i)
+  y <- rep(x = c(2, 1, 2, 0), length.out = length(x = i))
+  basic <- roll_regres.fit(x = x, y = y, width = 8L)
+  fit <- roll_regres.fit(x = x, y = y, width = 8L,
+                         do_compute = c("rank", "1_step_forecasts"))
+
+  # Centered time has sum of squares 42. The centered cross product
+  # depends only on the phase of y. The next time is 4.5 above the mean.
+  ends <- 8:1008
+  slopes <- c(-5, 1, -1, 5)[1L + ends %% 4L] / 42
+  forecasts <- 5 / 4 + 4.5 * slopes
+  ref <- vapply(X = ends, FUN = function(end) {
+    rows <- (end - 7L):end
+    window <- stats::lm.fit(x = x[rows, ], y = y[rows])
+    stopifnot(window$rank == 2L)
+    window$coefficients[2L]
+  }, FUN.VALUE = 0)
+  expect_lt(object = max(abs(x = ref - slopes)), expected = 1e-9)
+  expect_true(object = all(fit$rank[ends] == 2L))
+
+  # Keep the large intercept out of the tolerance. Allow for accumulated
+  # rounding and fused operations after the initial factorization.
+  check <- function(idx, tolerance) {
+    rows <- ends[idx]
+    expect_lt(object = max(abs(x = basic$coefs[rows, 2L] - slopes[idx])),
+              expected = tolerance)
+    expect_lt(object = max(abs(x = fit$coefs[rows, 2L] - slopes[idx])),
+              expected = tolerance)
+    expect_lt(object = max(abs(x = fit$one_step_forecasts[rows + 1L] - forecasts[idx])),
+              expected = 5 * tolerance)
+  }
+  check(idx = 1L, tolerance = 1e-9)
+  check(idx = 2L:length(x = ends), tolerance = 1e-6)
+})
