@@ -19,6 +19,8 @@
   entry or when removing a high-leverage observation makes a downdate
   unreliable. When back substitution detects severe cancellation, the
   fitter recomputes that window even if only coefficients are requested.
+* For nearly constant responses, the fitter checks whether rounding in
+  the mean can affect small slopes even when you request only coefficients.
 
 # rollRegres 0.1.6
 
