@@ -324,18 +324,20 @@ public:
   }
 
   bool small_residual() const {
-    // At ordinary scales compare squared norms without a square root.
-    // Keep the upper bound below 1e-6 * sqrt(DBL_MAX). If the fitted
-    // sum of squares overflows in this range, a refit is warranted.
-    if(ss_sqrt >= 1e-150 && ss_sqrt <= 1e148)
-      return get_ss() < 1e-12 * fitted_sum_squares(false);
+    constexpr double tolerance = 1e-6;
+    // Keep the squared residual normal. Below the upper bound, overflow
+    // of the fitted sum of squares implies that we need a refit.
+    const double lower = std::sqrt(std::numeric_limits<double>::min());
+    const double upper = tolerance * std::sqrt(std::numeric_limits<double>::max());
+    if(ss_sqrt >= lower && ss_sqrt < upper)
+      return get_ss() < tolerance * tolerance * fitted_sum_squares(false);
 
     // Squaring both norms could give 0 < 0 or Inf < Inf. Accumulate
     // the fitted norm with scaling and compare the norms directly.
     double fitted = 0.;
     for(int j = 0; j < p; ++j)
       fitted = std::hypot(fitted, z[j]);
-    return fitted > 0. && ss_sqrt / fitted < 1e-6;
+    return fitted > 0. && ss_sqrt / fitted < tolerance;
   }
 
   void recover_factor(const std::size_t start, const std::size_t end,
