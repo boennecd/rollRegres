@@ -369,6 +369,7 @@ roll_regres.fit <- function(
 .finish_fit <- function(out, x, grp, offset, do_compute, width, do_downdates, weights){
   .dimnames <- dimnames(x)
   ends <- which(!duplicated(x = grp, fromLast = TRUE) & !is.na(x = out$rank))
+  if(!is.null(weights) && all(weights == 1)) weights <- NULL
   attr(out, "windows") <- list(width = width, rolling = do_downdates,
                                groups = grp, weights = weights)
   attr(out, "prediction") <- list(x = x, offset = offset, ends = ends, ids = grp[ends],
