@@ -371,7 +371,8 @@ roll_regres.fit <- function(
   ends <- which(!duplicated(x = grp, fromLast = TRUE) & !is.na(x = out$rank))
   if(!is.null(weights) && all(weights == 1)) weights <- NULL
   attr(out, "windows") <- list(width = width, rolling = do_downdates,
-                               groups = grp, weights = weights)
+                               groups = grp, weights = weights,
+                               full = out$rank[ends] == ncol(x = x))
   attr(out, "prediction") <- list(x = x, offset = offset, ends = ends, ids = grp[ends],
                                   available = ncol(x) == 0L | out$rank[ends] + out$df.residual[ends] > 0L)
   for(field in c("rank", "df.residual")){

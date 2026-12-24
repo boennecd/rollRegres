@@ -46,7 +46,7 @@ joint_vcov <- function(object, sigma, windows = NULL) {
   checkmate::assert_number(x = sigma, finite = TRUE, lower = 0)
   p <- ncol(x = info$x)
   if (!p) stop("The model has no coefficients.")
-  full <- rowSums(x = is.na(x = object$coefs[info$ends, , drop = FALSE])) == 0L
+  full <- meta$full
   if (is.null(windows)) {
     if (any(!full)) warning("Omitting rank-deficient windows.")
     windows <- info$ids[full]
@@ -67,7 +67,11 @@ joint_vcov <- function(object, sigma, windows = NULL) {
     first <- seq_along(along.with = ends)
   }
   x <- info$x
-  if (!is.null(meta$weights)) x <- x * sqrt(x = meta$weights)
+  if (!is.null(meta$weights)) {
+    w <- as.double(x = meta$weights)
+    x[w == 0, ] <- 0
+    x <- x * sqrt(x = w)
+  }
   blocks <- joint_cpp(x = x, starts = starts, ends = ends, rolling = meta$rolling,
                       sigma = sigma)
   structure(.Data = list(windows = windows, blocks = blocks, first = first,

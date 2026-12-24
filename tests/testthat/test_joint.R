@@ -117,3 +117,14 @@ test_that(desc = "gradual loss of scale does not amplify downdate errors", code 
   actual <- joint_block(object = v, i = 96, j = 191)[1, 1] * scale
   expect_lt(object = abs(x = actual - x[96, 1]^2 / scale), expected = 1e-12)
 })
+
+test_that(desc = "joint covariance uses fitted rank and ignores zero-weight rows", code = {
+  x <- cbind(1, 1:10)
+  fit <- roll_regres.fit(x = x, y = rep(x = 1e308, times = 10L), width = 5L)
+  expect_equal(object = joint_vcov(object = fit, sigma = 1)$windows, expected = 5:10)
+  x[1L, 2L] <- Inf
+  fit <- roll_regres.fit(x = x, y = 1:10, width = 5L, weights = stats::ts(data = c(0, rep(x = 1, times = 9))))
+  v <- joint_vcov(object = fit, sigma = 1)
+  expect_equal(object = joint_block(object = v, i = 5, j = 5),
+               expected = solve(a = crossprod(x = x[2:5, ])))
+})

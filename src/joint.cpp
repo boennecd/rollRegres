@@ -94,7 +94,7 @@ bool well_conditioned(const arma::mat &rt) {
 Rcpp::List joint_cpp(const arma::mat &x, Rcpp::IntegerVector starts,
                      Rcpp::IntegerVector ends, bool rolling, double sigma) {
   const int p = x.n_cols, m = ends.size();
-  if(p < 1 || starts.size() != m || !x.is_finite())
+  if(p < 1 || starts.size() != m)
     Rcpp::stop("Invalid joint covariance design.");
   Rcpp::List result(m);
   std::deque<anchor> active;
@@ -109,6 +109,10 @@ Rcpp::List joint_cpp(const arma::mat &x, Rcpp::IntegerVector starts,
     if(start < left || end <= last || end > static_cast<int>(x.n_rows) ||
        end - start < p || (!rolling && start != 0))
       Rcpp::stop("Invalid window boundaries.");
+    // A row used only for forecasting can overflow when weighted.
+    // Check each newly included row once, across the selected windows.
+    if(!x.rows(std::max(start, last), end - 1).is_finite())
+      Rcpp::stop("Non-finite weighted design in a selected window.");
     const int width = end - start;
     if(rolling || !s) {
       factor(x, start, end, q, rt);
