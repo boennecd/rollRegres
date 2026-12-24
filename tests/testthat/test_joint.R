@@ -108,3 +108,12 @@ test_that(desc = "joint covariance respects changes of predictor units", code = 
   expect_equal(object = recovered, expected = tcrossprod(x = a, y = b),
                tolerance = 1e-11)
 })
+
+test_that(desc = "gradual loss of scale does not amplify downdate errors", code = {
+  x <- matrix(data = exp(x = -0.3 * (0:239 - 120)))
+  fit <- roll_regres.fit(x = x, y = sin(x = 1:240), width = 96L)
+  v <- joint_vcov(object = fit, sigma = 1)
+  scale <- sqrt(x = sum(x[1:96, 1]^2) * sum(x[96:191, 1]^2))
+  actual <- joint_block(object = v, i = 96, j = 191)[1, 1] * scale
+  expect_lt(object = abs(x = actual - x[96, 1]^2 / scale), expected = 1e-12)
+})

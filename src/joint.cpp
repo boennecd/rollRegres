@@ -100,7 +100,7 @@ Rcpp::List joint_cpp(const arma::mat &x, Rcpp::IntegerVector starts,
   std::deque<anchor> active;
   arma::mat q, rt, previous, prior_inverse;
   rotations in(p), out(p);
-  arma::vec y(p);
+  arma::vec y(p), peak(p), low(p);
   int last = 0, left = 0;
   bool safe = false;
   for(int s = 0; s < m; ++s) {
@@ -132,13 +132,23 @@ Rcpp::List joint_cpp(const arma::mat &x, Rcpp::IntegerVector starts,
     if(rolling) {
       arma::mat b = inverse * q.t();
       const bool current_safe = well_conditioned(rt);
+      // Even if each leverage is moderate, a long run of shrinking
+      // columns can amplify errors in d. Track changes since the last
+      // reconstruction in both directions, independently of the fresh QR.
+      bool stable_scale = s > 0;
+      for(int j = 0; stable_scale && j < p; ++j)
+        stable_scale = rt(j,j) >= peak[j] / 64. && rt(j,j) / 64. <= low[j];
       // Reconstruct after jumps, difficult transitions and every width
       // steps. Reapply the triangular inverse every p steps to limit drift
       // in small cross-blocks even when both endpoint factors are accurate.
-      const bool update = safe && current_safe && start == left + 1 &&
+      const bool update = stable_scale && safe && current_safe && start == left + 1 &&
         end == last + 1 && s % width != 0 &&
         in.prepare(previous, x.row(last).t(), prior_inverse) &&
         out.prepare(rt, x.row(left).t(), inverse);
+      for(int j = 0; j < p; ++j) {
+        peak[j] = update ? std::max(peak[j], rt(j,j)) : rt(j,j);
+        low[j] = update ? std::min(low[j], rt(j,j)) : rt(j,j);
+      }
       for(auto &a : active) {
         if(update) a.advance(left, in, out, inverse, s % p == 0, y);
         else a.rebuild(start, q, b);

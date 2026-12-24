@@ -39,7 +39,7 @@ File names below refer to `tests/testthat/` unless a path starts with
 | Zero residual degrees of freedom or zero response variation | Both | Check undefined variance, covariance and R-squared separately. | See `test_vcov.R` and `test_weights.R`. A supplied common scale can still define a joint block at full rank. |
 | One row carries almost all the information in a direction | Both on entry, rolling on exit | Check off-diagonal joint blocks across the transition, even if marginal variances agree. | The spike in `test_joint.R` multiplies one predictor by a large factor. Check leverage on both sides. |
 | Predictors in different units (1e12 and 1e-12) | Both | Joint blocks must transform with the inverse column scales. A raw condition number can be misleading. | Compare with the original units in `test_joint.R`. |
-| Gradual growth of a single predictor, width 96 | Rolling | Cross-window corrections can lose accuracy even with condition number one. | Check lag 95 for `exp(0.3 * i)` in `test_joint.R`. |
+| Gradual growth or decay of a single predictor, width 96 | Rolling | Growth causes cancellation in joint blocks. Decay amplifies errors in transformed responses even with condition number one. | Check lag 95 for `exp(0.3 * i)` and its reciprocal in `test_joint.R`. |
 | Overlap, gaps, tied group IDs or skipped rank-deficient fits | Rolling | Joint block orientation and zeros outside the overlap. | Compare padded influence matrices in `test_joint.R`. |
 | Nested full-rank windows | Expanding | Each cross-block equals the later covariance at the same scale. | Check against independent unit perturbations in `test_joint.R`. |
 
