@@ -34,7 +34,12 @@ struct rotations {
     arma::mat enlarged = rt;
     const double rho = append(enlarged, row);
     if(!(rho >= 0.1)) return false;
-    const arma::vec a = arma::solve(arma::trimatl(rt), row, arma::solve_opts::no_approx);
+    // Conditioning was checked after column normalization. An unscaled
+    // reciprocal-condition test would reject a mere change of units.
+    arma::vec a;
+    if(!arma::solve(a, arma::trimatl(rt), row,
+                    arma::solve_opts::fast + arma::solve_opts::no_approx))
+      return false;
     gain = scaled_inverse * (rho * a);
     return gain.is_finite();
   }

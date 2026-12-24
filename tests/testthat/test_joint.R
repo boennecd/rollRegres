@@ -93,3 +93,18 @@ test_that(desc = "joint blocks recover after a high-leverage row enters and leav
     expect_lt(object = max(abs(x = delta / scale)), expected = 1e-10)
   }
 })
+
+test_that(desc = "joint covariance respects changes of predictor units", code = {
+  set.seed(seed = 823)
+  x <- cbind(1, matrix(data = rnorm(n = 120L), ncol = 3L))
+  units <- c(1, 1e12, 1e-12, 1)
+  scaled <- sweep(x = x, MARGIN = 2L, STATS = units, FUN = "*")
+  fit <- roll_regres.fit(x = scaled, y = sin(x = 1:40), width = 24L)
+  v <- joint_vcov(object = fit, sigma = 1)
+  w <- rep(x = 1, times = 40L)
+  a <- joint_reference(x = x, rows = 1:24, w = w)
+  b <- joint_reference(x = x, rows = 12:35, w = w)
+  recovered <- joint_block(object = v, i = 24, j = 35) * outer(X = units, Y = units)
+  expect_equal(object = recovered, expected = tcrossprod(x = a, y = b),
+               tolerance = 1e-11)
+})
