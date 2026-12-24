@@ -65,3 +65,23 @@ int invert_crossproduct(double *factor, int size){
   F77_CALL(dpotri)(&upper, &size, factor, &size, &info FCONE);
   return info;
 }
+
+double append_joint_row(double *r, double *row, int p, double *c, double *s){
+  double rho = 1.;
+  for(int j = 0; j < p; ++j, r += p){
+    rolling_qr::givens(r[j], row[j], c[j], s[j]);
+    if(r[j] < 0.){
+      r[j] *= -1.;
+      c[j] *= -1.;
+      s[j] *= -1.;
+    }
+    rolling_qr::rotate_row(r + j + 1, row + j + 1, p - j - 1, c[j], s[j]);
+    rho *= c[j];
+  }
+  return rho;
+}
+
+void rotate_responses(double *d, double *y, int p, const double *c, const double *s){
+  for(int j = 0; j < p; ++j, d += p)
+    rolling_qr::rotate_row(d, y, p, c[j], s[j]);
+}

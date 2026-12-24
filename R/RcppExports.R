@@ -9,6 +9,10 @@ dchdd_wrap <- function(r, ldr, p, x, z, ldz, nz, y, rho, c, s, info) {
     invisible(.Call(`_rollRegres_dchdd_wrap`, r, ldr, p, x, z, ldz, nz, y, rho, c, s, info))
 }
 
+joint_cpp <- function(x, starts, ends, rolling, sigma) {
+    .Call(`_rollRegres_joint_cpp`, x, starts, ends, rolling, sigma)
+}
+
 #' @import Rcpp
 #' @useDynLib rollRegres, .registration = TRUE
 roll_cpp <- function(X, Y, window, do_compute_R_sqs, do_compute_sigmas, do_1_step_forecasts, grp, use_grp, do_downdates, use_min_obs = FALSE, min_obs = 0L, do_compute_vcov = FALSE, weights = NULL, intercept = FALSE, offset = NULL, fit_rows = -1L) {

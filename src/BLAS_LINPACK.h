@@ -15,3 +15,6 @@ void factor_first_window(double *x, int rows, int cols, double *qty,
                          double *qraux);
 
 int invert_crossproduct(double *factor, int size);
+
+double append_joint_row(double *r, double *row, int p, double *c, double *s);
+void rotate_responses(double *d, double *y, int p, const double *c, const double *s);

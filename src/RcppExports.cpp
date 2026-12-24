@@ -50,6 +50,20 @@ BEGIN_RCPP
     return R_NilValue;
 END_RCPP
 }
+// joint_cpp
+Rcpp::List joint_cpp(const arma::mat& x, Rcpp::IntegerVector starts, Rcpp::IntegerVector ends, bool rolling, double sigma);
+RcppExport SEXP _rollRegres_joint_cpp(SEXP xSEXP, SEXP startsSEXP, SEXP endsSEXP, SEXP rollingSEXP, SEXP sigmaSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type x(xSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type starts(startsSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type ends(endsSEXP);
+    Rcpp::traits::input_parameter< bool >::type rolling(rollingSEXP);
+    Rcpp::traits::input_parameter< double >::type sigma(sigmaSEXP);
+    rcpp_result_gen = Rcpp::wrap(joint_cpp(x, starts, ends, rolling, sigma));
+    return rcpp_result_gen;
+END_RCPP
+}
 // roll_cpp
 Rcpp::List roll_cpp(const arma::mat& X, const arma::vec& Y, const int window, const bool do_compute_R_sqs, const bool do_compute_sigmas, const bool do_1_step_forecasts, arma::ivec grp, const bool use_grp, const bool do_downdates, const bool use_min_obs, const int min_obs, const bool do_compute_vcov, Rcpp::Nullable<Rcpp::NumericVector> weights, const bool intercept, Rcpp::Nullable<Rcpp::NumericVector> offset, const int fit_rows);
 RcppExport SEXP _rollRegres_roll_cpp(SEXP XSEXP, SEXP YSEXP, SEXP windowSEXP, SEXP do_compute_R_sqsSEXP, SEXP do_compute_sigmasSEXP, SEXP do_1_step_forecastsSEXP, SEXP grpSEXP, SEXP use_grpSEXP, SEXP do_downdatesSEXP, SEXP use_min_obsSEXP, SEXP min_obsSEXP, SEXP do_compute_vcovSEXP, SEXP weightsSEXP, SEXP interceptSEXP, SEXP offsetSEXP, SEXP fit_rowsSEXP) {
@@ -91,6 +105,7 @@ END_RCPP
 static const R_CallMethodDef CallEntries[] = {
     {"_rollRegres_dchud_wrap", (DL_FUNC) &_rollRegres_dchud_wrap, 11},
     {"_rollRegres_dchdd_wrap", (DL_FUNC) &_rollRegres_dchdd_wrap, 12},
+    {"_rollRegres_joint_cpp", (DL_FUNC) &_rollRegres_joint_cpp, 5},
     {"_rollRegres_roll_cpp", (DL_FUNC) &_rollRegres_roll_cpp, 16},
     {"_rollRegres_chunk", (DL_FUNC) &_rollRegres_chunk, 3},
     {NULL, NULL, 0}

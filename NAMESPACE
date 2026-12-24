@@ -3,6 +3,8 @@
 S3method(coef,roll_regres)
 S3method(predict,roll_regres)
 S3method(vcov,roll_regres)
+export(joint_block)
+export(joint_vcov)
 export(roll_regres)
 export(roll_regres.fit)
 import(Rcpp)

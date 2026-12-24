@@ -1,3 +1,9 @@
+# rollRegres (development version)
+
+* Use `joint_vcov()` with a common error standard deviation to compute
+  covariance across full-rank windows. Use `joint_block()` to select two
+  endpoints. Expanding fits only store one block per endpoint.
+
 # rollRegres 0.2.0
 
 ## Fitting models
