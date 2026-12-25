@@ -76,9 +76,7 @@ test_that("`roll_cpp` works in 1 length block case with and without downdating",
       su <- summary(fit)
       sigmas[i] <- su$sigma
 
-      ss1 <- sum((y[idx] - mean(y[idx]))^2)
-      ss2 <- sum(fit$residuals^2)
-      r.squared[i] <- 1 - ss2 / ss1
+      r.squared[i] <- su$r.squared
 
       if(i < n){
         next_i <- i + 1L
@@ -218,9 +216,7 @@ test_that("`roll_cpp` works in n > 1 length block case with and without downdati
       su <- summary(fit)
       sigmas[i] <- su$sigma
 
-      ss1 <- sum((y[idx] - mean(y[idx]))^2)
-      ss2 <- sum(fit$residuals^2)
-      r.squared[i] <- 1 - ss2 / ss1
+      r.squared[i] <- su$r.squared
 
       if(g != max(grp)){
         next_g <- grp[min(which(grp > g))]

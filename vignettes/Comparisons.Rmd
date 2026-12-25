@@ -14,13 +14,9 @@ options(width = 80)
 knitr::opts_chunk$set(collapse = TRUE, comment = "#R", error = FALSE)
 ```
 
-This vignette shows comparisons in terms of computation time with other packages. 
-Specifically, we will make comparisons with the 
-`roll` package and `zoo` package. It should be stressed though that the other 
-solutions do additional things than this package does. E.g., there is not 
-performed any rank test in the function in this package. We start by showing 
-the comparisons of computation times and then we show different options.
-Some function definitions are shown at the end.
+This vignette compares the computation time of rolling regressions with
+`rollRegres`, `roll`, and `zoo`. The examples then compare the results for
+expanding windows, grouped observations, and windows with gaps.
 
 # Comparisons
 
@@ -157,9 +153,7 @@ R_func <- function(X, y, width){
     su <- summary(fit)
     sigmas[i] <- su$sigma
 
-    ss1 <- sum((y[idx] - mean(y[idx]))^2)
-    ss2 <- sum(fit$residuals^2)
-    r.squared[i] <- 1 - ss2 / ss1
+    r.squared[i] <- su$r.squared
 
     if(i < n){
       next_i <- i + 1L
@@ -180,6 +174,48 @@ stopifnot(
   isTRUE(all.equal(R_out$sigmas            , pck_out$sigmas)), 
   isTRUE(all.equal(R_out$r.squared         , pck_out$r.squared)), 
   isTRUE(all.equal(R_out$one_step_forecasts, pck_out$one_step_forecasts)))
+```
+
+## Coefficient covariance and standard errors
+
+Set `do_compute = "vcov"` to compute coefficient covariance in each window.
+This example uses 12-row windows to regress tree volume on `Girth`, the trunk
+diameter recorded in `trees`.
+
+```{r rolling_covariance}
+tree_data <- datasets::trees
+window_width <- 12L
+fit <- roll_regres(formula = Volume ~ Girth, data = tree_data,
+                   width = window_width, do_compute = "vcov")
+covariance <- vcov(object = fit)
+dim(x = covariance)
+```
+
+The covariance array has dimensions `p × p × n`. Here, `p` is the number of
+coefficients and `n` is the number of input rows. Slice `[, , i]` corresponds
+to row `i` of `coef(object = fit)`. Slices before the first complete window
+contain `NA`.
+
+Display the covariance matrix for the last window. Then compare it with the
+covariance matrix from `lm()` on the same rows.
+
+```{r compare_covariance_with_lm}
+last_row <- nrow(x = tree_data)
+covariance[, , last_row]
+
+last_window <- seq.int(from = last_row - window_width + 1L, to = last_row)
+reference <- stats::lm(formula = Volume ~ Girth,
+                       data = tree_data[last_window, , drop = FALSE])
+all.equal(target = stats::vcov(object = reference),
+          current = covariance[, , last_row])
+```
+
+Use `vcov(object = fit, se = TRUE)` to get a matrix of standard errors. Its
+rows and columns match those of the coefficient matrix.
+
+```{r rolling_standard_errors}
+standard_errors <- vcov(object = fit, se = TRUE)
+tail(x = standard_errors)
 ```
 
 ## Update in blocks
@@ -225,9 +261,7 @@ R_func <- function(X, y, width, grp){
     su <- summary(fit)
     sigmas[i] <- su$sigma
 
-    ss1 <- sum((y[idx] - mean(y[idx]))^2)
-    ss2 <- sum(fit$residuals^2)
-    r.squared[i] <- 1 - ss2 / ss1
+    r.squared[i] <- su$r.squared
 
     if(g != max(grp)){
       next_g <- grp[min(which(grp > g))]
@@ -304,9 +338,7 @@ R_func <- function(X, y, width, grp, downdate, min_obs){
     su <- summary(fit)
     sigmas[i] <- su$sigma
 
-    ss1 <- sum((y[idx] - mean(y[idx]))^2)
-    ss2 <- sum(fit$residuals^2)
-    r.squared[i] <- 1 - ss2 / ss1
+    r.squared[i] <- su$r.squared
   }
 
   list(coef = out, sigmas = sigmas, r.squared = r.squared)
