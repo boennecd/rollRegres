@@ -538,10 +538,10 @@ Rcpp::List roll_cpp(
         worker.reset(new roll_cpp_worker(X, fit_y, sqrt_weights, fit_end));
       }
       // Near the offset cutoff, repeated downdates can accumulate slope
-      // error. Check the previous factor after 16 window lengths of rows
+      // error. Check the previous factor after eight window lengths of rows
       // have left. Include factors below the fresh-solve cutoff because
       // later windows can return to the update path.
-      if(has_offset && start - last_offset_check >= 16 * sample_size){
+      if(has_offset && start - last_offset_check >= 8 * sample_size){
         last_offset_check = start;
         if(use_rolling_fit && !worker->has_full_rank(10 * offset_tolerance))
           use_rolling_fit = false;
