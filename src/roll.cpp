@@ -479,6 +479,9 @@ Rcpp::List roll_cpp(
   const bool need_residual_norm = has_offset || do_compute_sigmas ||
     do_compute_R_sqs || do_compute_vcov;
 
+  constexpr double offset_tolerance = 1e-4;
+  std::size_t last_offset_check = 0;
+
   // Intercept-only fits return zero for R-squared without centering.
   const bool check_offset = has_offset && do_compute_R_sqs && !(intercept && p == 1);
   // Bound the offset norm using two consecutive blocks. Discard the
@@ -534,6 +537,15 @@ Rcpp::List roll_cpp(
           Rcpp::stop("The design and response used for fitting must be finite.");
         worker.reset(new roll_cpp_worker(X, fit_y, sqrt_weights, fit_end));
       }
+      // Near the offset cutoff, repeated downdates can accumulate slope
+      // error. Check the previous factor after 16 window lengths of rows
+      // have left. Refresh only in the decade above the fresh-solve cutoff.
+      if(has_offset && start - last_offset_check >= 16 * sample_size){
+        last_offset_check = start;
+        if(use_rolling_fit && !worker->has_full_rank(10 * offset_tolerance) &&
+           worker->has_full_rank(offset_tolerance))
+          use_rolling_fit = false;
+      }
       if(!use_rolling_fit)
         worker->factor_window(start, end, positive_count);
       else {
@@ -552,7 +564,7 @@ Rcpp::List roll_cpp(
     if(use_factor && has_offset){
       // A small diagonal relative to its column norm can amplify slope errors.
       // This cutoff selects a fresh solve. It does not determine the fitted rank.
-      use_factor = worker->has_full_rank(1e-4);
+      use_factor = worker->has_full_rank(offset_tolerance);
       if(use_factor && check_offset){
         // summary.lm adds the offset back, then subtracts it before
         // centering. Use its calculation if rounding in either operation

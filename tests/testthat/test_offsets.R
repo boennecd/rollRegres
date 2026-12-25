@@ -60,8 +60,8 @@ test_that(desc = "offset and preadjusted responses use the same QR updates for a
   fit <- roll_regres.fit(x = x, y = y, width = 256L, offset = off)
   adjusted <- roll_regres.fit(x = x, y = y - off, width = 256L)
   # The second diagonal divided by its column norm is about 7e-4.
-  # Identical inputs to the same QR path should give identical coefficients.
-  expect_identical(object = fit$coefs, expected = adjusted$coefs)
+  # Before the first periodic refresh both calls use the same QR updates.
+  expect_identical(object = fit$coefs[256:1024, ], expected = adjusted$coefs[256:1024, ])
 
   # Check the slope separately so the large intercept cannot hide drift.
   for (end in c(256L, 257L, 5256L)) {
@@ -70,4 +70,18 @@ test_that(desc = "offset and preadjusted responses use the same QR updates for a
     expect_identical(object = ref$rank, expected = 2L)
     expect_lt(object = abs(x = fit$coefs[end, 2L] - ref$coefficients[2L]), expected = 1e-9)
   }
+})
+
+test_that(desc = "short offset windows limit drift near the QR cutoff", code = {
+  i <- seq_len(length.out = 5008L)
+  x <- cbind(1, 16000 + i)
+  off <- i %% 7L
+  y <- off + rep(x = c(2, 1, 2, 0), length.out = length(x = i))
+  fit <- roll_regres.fit(x = x, y = y, width = 8L, offset = off)
+
+  # As in the uncentered trend test, each window has centered time sum
+  # of squares 42. The time-response cross product cycles every four rows.
+  ends <- 8:5008
+  slopes <- c(-5, 1, -1, 5)[1L + ends %% 4L] / 42
+  expect_lt(object = max(abs(x = fit$coefs[ends, 2L] - slopes)), expected = 1e-9)
 })
