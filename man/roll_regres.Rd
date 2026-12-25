@@ -14,7 +14,9 @@ roll_regres(
   do_compute = character(),
   grp = NULL,
   do_downdates = TRUE,
-  min_obs = NULL
+  min_obs = NULL,
+  weights = NULL,
+  offset = NULL
 )
 
 \method{coef}{roll_regres}(object, ...)
@@ -47,6 +49,13 @@ Rows with the same ID enter and leave the window together.}
 \item{min_obs}{minimum number of rows in a rolling window. The default
 is twice the number of design matrix columns.}
 
+\item{weights}{an optional numeric vector with one finite, nonnegative
+weight per observation. The formula interface evaluates it in \code{data},
+as in \code{\link[stats]{lm}}.}
+
+\item{offset}{an optional numeric vector with one fixed offset per row.
+The formula interface adds this vector to any offsets in the formula.}
+
 \item{object}{a fit from \code{roll_regres()} or \code{roll_regres.fit()}.}
 
 \item{...}{additional arguments. These methods ignore them.}
@@ -78,6 +87,8 @@ or expanding window. See Details for differences from \code{lm}.
   \item{\code{"sigmas"}}{Residual standard deviations.}
   \item{\code{"r.squareds"}}{\eqn{R^2} values.}
   \item{\code{"1_step_forecasts"}}{Out-of-sample forecasts for the next period.}
+  \item{\code{"rank"}}{Rank of the fitted design in each window.}
+  \item{\code{"df.residual"}}{Number of positive-weight rows minus the fitted rank.}
   \item{\code{"vcov"}}{Coefficient covariance matrices.}
 }
 
@@ -91,6 +102,10 @@ preceding observed row's or group's fit, including across gaps in group
 IDs. Rows without a fit have missing coefficients.
 If no rolling window meets \code{min_obs}, the fitter warns and returns
 \code{NULL}.
+
+Zero-weight rows keep their window positions and count toward \code{min_obs}.
+If all weights in a window are zero, forecasts from that window are missing
+for models with coefficients.
 
 Forecasts omit aliased coefficients and can
 return a value for a new row whose prediction is not estimable.
@@ -117,9 +132,10 @@ out <- roll_regres(
  do_compute = c("sigmas", "r.squareds", "1_step_forecasts"))
 lapply(out, tail)
 
-# compute coefficient covariance and standard errors
+# compute coefficient covariance and standard errors with weights
+df$w <- seq_len(length.out = n)
 out <- roll_regres(formula = y ~ X1 + X2, data = df, width = 45L,
-                   do_compute = "vcov")
+                   weights = w, do_compute = "vcov")
 vcov(object = out)[, , n]
 tail(x = vcov(object = out, se = TRUE))
 

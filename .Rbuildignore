@@ -8,3 +8,5 @@ tmp\.txt$
 ^README\.md$
 ^\.github$
 ^AGENTS[.]md$
+^benchmark$
+^[.]git$

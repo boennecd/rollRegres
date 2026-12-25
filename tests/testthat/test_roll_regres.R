@@ -31,7 +31,7 @@ test_that("`roll_regres.fit` gives the same as `roll_cpp` but with dimnames", {
   out <- roll_regres.fit(X, y, 20L)
   expect_equal(
     out, roll_cpp(X = X, Y = y, 20, FALSE, FALSE, FALSE, 1:nrow(X), FALSE,
-                  TRUE),
+                  TRUE)[names(out)],
     check.attributes = FALSE)
 
   expect_equal(dimnames(out$coefs), dimnames(X))
@@ -264,10 +264,13 @@ test_that(desc = "rolling and expanding fits handle a dominant first observation
     for(rolling in c(TRUE, FALSE)){
       fit <- roll_regres.fit(x = x, y = y, width = 4L, do_downdates = rolling,
                              do_compute = c("sigmas", "vcov", "r.squareds", "1_step_forecasts"))
+      basic <- roll_regres.fit(x = x, y = y, width = 4L, do_downdates = rolling)
       for(end in 4:7){
         rows <- if(rolling) (end - 3L):end else seq_len(length.out = end)
         reference <- lm(formula = y ~ x, data = data.frame(y = y[rows], x = x[rows, 2L]))
         info <- suppressWarnings(expr = summary(object = reference))
+        expect_equal(object = unname(obj = basic$coefs[end, ]),
+                     expected = unname(obj = coef(object = reference)))
         expect_equal(object = unname(obj = fit$coefs[end, ]),
                      expected = unname(obj = coef(object = reference)))
         expect_equal(object = fit$r.squareds[end], expected = info$r.squared)

@@ -19,6 +19,11 @@
 #' \code{FALSE} to expand the window from the start of the data.
 #' @param min_obs minimum number of rows in a rolling window. The default
 #' is twice the number of design matrix columns.
+#' @param offset an optional numeric vector with one fixed offset per row.
+#' The formula interface adds this vector to any offsets in the formula.
+#' @param weights an optional numeric vector with one finite, nonnegative
+#' weight per observation. The formula interface evaluates it in \code{data},
+#' as in \code{\link[stats]{lm}}.
 #'
 #' @details
 #' \code{do_compute} can include any of the following values.
@@ -26,6 +31,8 @@
 #'   \item{\code{"sigmas"}}{Residual standard deviations.}
 #'   \item{\code{"r.squareds"}}{\eqn{R^2} values.}
 #'   \item{\code{"1_step_forecasts"}}{Out-of-sample forecasts for the next period.}
+#'   \item{\code{"rank"}}{Rank of the fitted design in each window.}
+#'   \item{\code{"df.residual"}}{Number of positive-weight rows minus the fitted rank.}
 #'   \item{\code{"vcov"}}{Coefficient covariance matrices.}
 #' }
 #'
@@ -39,6 +46,10 @@
 #' IDs. Rows without a fit have missing coefficients.
 #' If no rolling window meets \code{min_obs}, the fitter warns and returns
 #' \code{NULL}.
+#'
+#' Zero-weight rows keep their window positions and count toward \code{min_obs}.
+#' If all weights in a window are zero, forecasts from that window are missing
+#' for models with coefficients.
 #'
 #' Forecasts omit aliased coefficients and can
 #' return a value for a new row whose prediction is not estimable.
@@ -85,20 +96,22 @@
 #'  do_compute = c("sigmas", "r.squareds", "1_step_forecasts"))
 #' lapply(out, tail)
 #'
-#' # compute coefficient covariance and standard errors
+#' # compute coefficient covariance and standard errors with weights
+#' df$w <- seq_len(length.out = n)
 #' out <- roll_regres(formula = y ~ X1 + X2, data = df, width = 45L,
-#'                    do_compute = "vcov")
+#'                    weights = w, do_compute = "vcov")
 #' vcov(object = out)[, , n]
 #' tail(x = vcov(object = out, se = TRUE))
 #'
-#' @importFrom stats model.frame model.offset na.fail
+#' @importFrom stats model.frame model.offset model.weights na.fail
 #' @export
 roll_regres <- function(
   formula, data, width, contrasts = NULL, do_compute = character(),
-  grp = NULL, do_downdates = TRUE, min_obs = NULL){
+  grp = NULL, do_downdates = TRUE, min_obs = NULL, weights = NULL, offset = NULL){
   # get model matrix and response
   mf <- match.call(expand.dots = FALSE)
-  m <- match(x = c("formula", "data"), table = names(x = mf),
+  offset_call <- mf$offset
+  m <- match(x = c("formula", "data", "weights", "offset"), table = names(x = mf),
              nomatch = 0L)
   mf <- mf[c(1L, m)]
   mf$drop.unused.levels <- TRUE
@@ -108,17 +121,18 @@ roll_regres <- function(
   tt <- terms(mf)
   x <- model.matrix(tt, mf, contrasts = contrasts)
   y <- model.response(mf)
+  w <- model.weights(x = mf)
   offset <- model.offset(x = mf)
 
   # find results
   out <- .roll_regres_fit(
     x = x, y = y, width = width, do_compute = do_compute, grp = grp,
-    do_downdates = do_downdates, min_obs = min_obs, offset = offset)
-  if(!is.null(offset) && !is.null(out$one_step_forecasts))
-    out$one_step_forecasts <- out$one_step_forecasts + offset
-
-  if(!is.null(out))
+    do_downdates = do_downdates, min_obs = min_obs, weights = w, offset = offset)
+  if(!is.null(out)){
     attr(out, "terms") <- attr(x, "contrasts")
+    attr(out, "formula_info") <- list(terms = tt, xlevels = stats::.getXlevels(Terms = tt, m = mf),
+                                     offset_call = offset_call)
+  }
   out
 }
 
@@ -159,18 +173,29 @@ roll_regres <- function(
 #' @export
 roll_regres.fit <- function(
   x, y, width, do_compute = character(), grp = NULL, do_downdates = TRUE,
-  min_obs = NULL){
+  min_obs = NULL, weights = NULL, offset = NULL){
   .roll_regres_fit(x = x, y = y, width = width, do_compute = do_compute, grp = grp,
-                   do_downdates = do_downdates, min_obs = min_obs,
-                   offset = NULL)
+                   do_downdates = do_downdates, min_obs = min_obs, weights = weights,
+                   offset = offset)
 }
 
 .roll_regres_fit <- function(x, y, width, do_compute, grp, do_downdates,
-                            min_obs, offset){
+                            min_obs, weights, offset){
   #####
   # checks
   assert_matrix(x, any.missing = FALSE)
   assert_numeric(y, finite = TRUE, any.missing = FALSE, len = nrow(x))
+  if(!is.null(offset)){
+    assert_numeric(x = offset, finite = TRUE, any.missing = FALSE, len = nrow(x))
+    if(!is.null(dim(offset))) stop("Supply a vector for offset.", call. = FALSE)
+  }
+  weighted <- !is.null(weights)
+  if(weighted){
+    if(!is.null(dim(x = weights)))
+      stop("Supply 'weights' as a numeric vector.", call. = FALSE)
+    assert_numeric(x = weights, lower = 0, finite = TRUE, any.missing = FALSE,
+                   len = nrow(x = x))
+  }
   assign <- attr(x = x, which = "assign", exact = TRUE)
   intercept <- ncol(x = x) > 0L &&
       if(is.null(assign)) all(x[, 1L] == 1) else assign[1L] == 0L
@@ -179,7 +204,7 @@ roll_regres.fit <- function(
       assert_int(x = width, lower = 1L,
                  upper = nrow(x = x))
   assert_character(do_compute, any.missing = FALSE)
-  if(!all(do_compute %in% c("sigmas", "r.squareds", "1_step_forecasts", "vcov")))
+  if(!all(do_compute %in% c("sigmas", "r.squareds", "1_step_forecasts", "vcov", "rank", "df.residual")))
     stop(sQuote(do_compute), " contains elements which are not implemented")
 
   if(is.null(grp)){
@@ -214,14 +239,14 @@ roll_regres.fit <- function(
     do_compute_R_sqs    = do_compute_R_sqs,
     do_1_step_forecasts = do_1_step_forecasts,
     do_compute_vcov     = "vcov" %in% do_compute,
-    intercept = intercept, offset = quote(offset))
+    weights = quote(weights), intercept = intercept, offset = quote(offset))
   cl <- as.call(cl)
 
   #####
   # compute and return
   if(!do_downdates){
     cl[c("y", "x")] <- list(quote(y), quote(x))
-    return(.set_names(eval(cl, environment()), dimnames(x)))
+    return(.finish_fit(eval(cl, environment()), x, grp, offset, do_compute))
   }
 
   # find chunks
@@ -236,7 +261,7 @@ roll_regres.fit <- function(
      chunks$grp_idx_stop == nrow(x)){
     # pass through data from start to end
     cl[c("y", "x")] <- list(quote(y), quote(x))
-    return(.set_names(eval(cl, environment()), dimnames(x)))
+    return(.finish_fit(eval(cl, environment()), x, grp, offset, do_compute))
   }
 
   # Include the next observed group for prediction after the last fit.
@@ -263,7 +288,7 @@ roll_regres.fit <- function(
     cl[c("y", "x", "grp", "min_obs", "use_min_obs")] <- list(
       quote(y[idx]), quote(x[idx, , drop = FALSE]), quote(grp[idx]),
       min_obs, use_min_obs)
-    cl$offset <- quote(offset[idx])
+    cl[c("weights", "offset")] <- list(quote(weights[idx]), quote(offset[idx]))
     cl$fit_rows <- grp_idx_stop - grp_idx_start + 1L
     o <- eval(cl, environment())
 
@@ -321,23 +346,35 @@ roll_regres.fit <- function(
     }
   }
 
-  .set_names(res, dimnames(x))
+  .finish_fit(res, x, grp, offset, do_compute)
 }
 
 .roll_regres.fit <- function(
   y, x, width, do_compute_sigmas, do_compute_R_sqs, do_1_step_forecasts, grp,
-  use_grp, do_downdates, do_compute_vcov, intercept, offset,
+  use_grp, do_downdates, do_compute_vcov, weights, intercept, offset,
   min_obs = 0L, use_min_obs = FALSE, fit_rows = nrow(x = x)){
   roll_cpp(
     Y = y, X = x, window = width, do_compute_R_sqs = do_compute_R_sqs,
     do_compute_sigmas = do_compute_sigmas,
     do_1_step_forecasts = do_1_step_forecasts, grp = grp, use_grp = use_grp,
     do_downdates = do_downdates, min_obs = min_obs, use_min_obs = use_min_obs,
-    do_compute_vcov = do_compute_vcov, intercept = intercept,
+    do_compute_vcov = do_compute_vcov, weights = weights, intercept = intercept,
     offset = offset, fit_rows = fit_rows)
 }
 
-.set_names <- function(out, .dimnames){
+.finish_fit <- function(out, x, grp, offset, do_compute){
+  .dimnames <- dimnames(x)
+  ends <- which(!duplicated(x = grp, fromLast = TRUE) & !is.na(x = out$rank))
+  attr(out, "prediction") <- list(x = x, offset = offset, ends = ends, ids = grp[ends],
+                                  available = ncol(x) == 0L | out$rank[ends] + out$df.residual[ends] > 0L)
+  for(field in c("rank", "df.residual")){
+    if(field %in% do_compute)
+      names(out[[field]]) <- rownames(x)
+    else
+      out[[field]] <- NULL
+  }
+  if(!is.null(offset) && !is.null(out$one_step_forecasts))
+    out$one_step_forecasts <- out$one_step_forecasts + offset
   dimnames(out$coefs) <- .dimnames
   if(!is.null(out$r.squareds))
     names(out$r.squareds) <- .dimnames[[1]]
