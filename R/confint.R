@@ -141,11 +141,20 @@ confint.roll_regres <- function(object, parm, level = 0.95, ..., contrast = NULL
 .contrast_weights <- function(x, parm, contrast) {
   p <- ncol(x = x)
   a <- numeric(length = p)
+  columns <- function(requested) {
+    labels <- colnames(x = x)
+    idx <- match(x = requested, table = labels)
+    if (anyNA(x = requested) || any(!nzchar(x = requested)) || anyNA(x = idx))
+      stop("Unknown coefficient name.")
+    if (anyDuplicated(x = idx)) stop("Supply distinct coefficient names.")
+    if (any(requested %in% labels[duplicated(x = labels)]))
+      stop("Ambiguous coefficient name. Use a column number or an unnamed contrast.")
+    idx
+  }
   if (is.null(contrast)) {
     if (is.character(x = parm)) {
       checkmate::assert_string(x = parm)
-      parm <- match(x = parm, table = colnames(x = x))
-      if (is.na(x = parm)) stop("Unknown coefficient name.")
+      parm <- columns(requested = parm)
     }
     assert_int(x = parm, lower = 1L, upper = p)
     a[parm] <- 1
@@ -157,10 +166,7 @@ confint.roll_regres <- function(object, parm, level = 0.95, ..., contrast = NULL
       if (length(x = contrast) != p) stop("Supply one weight per coefficient.")
       a <- contrast
     } else {
-      idx <- match(x = names(x = contrast), table = colnames(x = x))
-      if (anyNA(x = idx) || anyDuplicated(x = idx))
-        stop("Supply distinct, known coefficient names.")
-      a[idx] <- contrast
+      a[columns(requested = names(x = contrast))] <- contrast
     }
   }
   a

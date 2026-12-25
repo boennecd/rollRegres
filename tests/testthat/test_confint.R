@@ -88,3 +88,14 @@ test_that(desc = "known sigma works without residual degrees of freedom", code =
   ci <- confint(object = fit, parm = 1L, sigma = 2)
   expect_equal(object = as.numeric(x = ci[1, ]), expected = 2 + 2 * qnorm(p = c(.025, .975)))
 })
+
+test_that(desc = "repeated column names require positional selection", code = {
+  x <- cbind(a = 1:18, a = sin(x = 1:18), b = 1)
+  fit <- roll_regres.fit(x = x, y = cos(x = 1:18), width = 8L, do_compute = "sigmas")
+  expect_error(object = confint(object = fit, parm = "a"), regexp = "Ambiguous")
+  expect_error(object = confint(object = fit, contrast = c(a = 1)), regexp = "Ambiguous")
+  expect_identical(object = confint(object = fit, parm = 2L),
+                   expected = confint(object = fit, contrast = c(0, 1, 0)))
+  expect_identical(object = confint(object = fit, parm = "b"),
+                   expected = confint(object = fit, contrast = c(b = 1)))
+})

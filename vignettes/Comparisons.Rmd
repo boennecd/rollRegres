@@ -386,12 +386,20 @@ fit <- roll_regres(formula = y ~ x + z, data = dat, width = width,
 Test whether the slope of `x` equals 0.5 throughout the series.
 A simultaneous test rejects if 0.5 falls outside the band at any endpoint.
 For reproducibility, set the seed before simulating the critical value.
+The helper below returns the row numbers where an interval excludes
+the specified value.
 
 ```{r band-slope}
 slope <- confint(object = fit, parm = "x", simultaneous = FALSE)
 set.seed(seed = 411)
 slope_band <- confint(object = fit, parm = "x", simultaneous = TRUE,
                       nsim = 1999L)
+misses <- function(interval, value) {
+  outside <- interval[, "lower"] > value | interval[, "upper"] < value
+  rownames(x = interval)[outside]
+}
+misses(interval = slope, value = 0.5)
+misses(interval = slope_band, value = 0.5)
 ```
 
 ## A linear combination
@@ -407,6 +415,8 @@ delta <- c(x = 1, z = -1)
 difference <- confint(object = fit, contrast = delta, simultaneous = FALSE)
 difference_band <- confint(object = fit, contrast = delta,
                            simultaneous = TRUE, nsim = 1999L)
+misses(interval = difference, value = 0)
+misses(interval = difference_band, value = 0)
 ```
 
 ```{r band-draw, include=FALSE}
@@ -424,8 +434,8 @@ draw_band <- function(point, band, truth, title) {
   shade(interval = point, colour = "#80C5BF")
   abline(h = truth, lty = 2L, lwd = 2L, col = "#A33618")
   lines(x = update, y = rowMeans(x = point), lwd = 1.6, col = "#163451")
-  misses <- point[, "lower"] > truth | point[, "upper"] < truth
-  points(x = update[misses], y = rep.int(x = truth, times = sum(misses)),
+  missed <- rownames(x = point) %in% misses(interval = point, value = truth)
+  points(x = update[missed], y = rep.int(x = truth, times = sum(missed)),
          pch = 21L, bg = "#A33618", col = "white", cex = 1.2)
   box()
 }
