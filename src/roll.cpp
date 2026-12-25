@@ -412,7 +412,7 @@ Rcpp::List roll_cpp(
   const bool has_offset = offset.isNotNull();
   Rcpp::NumericVector w, offsets;
   arma::rowvec sqrt_weights;
-  arma::vec weighted_y;
+  arma::vec adjusted_y;
   std::vector<std::size_t> positive_counts;
   if(has_offset){
     offsets = Rcpp::NumericVector(offset.get());
@@ -425,14 +425,19 @@ Rcpp::List roll_cpp(
       Rcpp::stop("Supply one weight for each row.");
     positive_counts.resize(fit_end + 1);
     sqrt_weights.set_size(fit_end);
-    weighted_y.set_size(fit_end);
+    adjusted_y.set_size(fit_end);
     for(std::size_t i = 0; i < fit_end; ++i){
       positive_counts[i + 1] = positive_counts[i] + (w[i] > 0.);
       sqrt_weights[i] = std::sqrt(w[i]);
       const double response = Y[i] - (has_offset ? offsets[i] : 0.);
-      weighted_y[i] = w[i] > 0. ? sqrt_weights[i] * response : 0.;
+      adjusted_y[i] = w[i] > 0. ? sqrt_weights[i] * response : 0.;
     }
+  } else if(has_offset){
+    adjusted_y.set_size(fit_end);
+    for(std::size_t i = 0; i < fit_end; ++i)
+      adjusted_y[i] = Y[i] - offsets[i];
   }
+  const arma::vec &fit_y = weighted || has_offset ? adjusted_y : Y;
 
   /* initalize output */
   auto set_num_vec = [&](const bool not_empty){
@@ -469,7 +474,15 @@ Rcpp::List roll_cpp(
 
   std::unique_ptr<roll_cpp_worker> worker;
   bool use_rolling_fit = false;
-  const bool need_residual_norm = do_compute_sigmas || do_compute_R_sqs || do_compute_vcov;
+  // In near-exact offset fits a large slope can obscure a small intercept,
+  // even when the caller requests coefficients alone.
+  const bool need_residual_norm = has_offset || do_compute_sigmas ||
+    do_compute_R_sqs || do_compute_vcov;
+
+  // Bound the offset norm using two consecutive blocks. Discard the
+  // older maximum once all its rows have left the window.
+  std::size_t block_end = 0;
+  double previous_max = 0., current_max = 0.;
 
   /* compute values */
   for(std::size_t i = 0; i < fit_end; i = idxs.end()){
@@ -500,10 +513,25 @@ Rcpp::List roll_cpp(
     if(!do_warn and sample_size < too_low)
       do_warn = true;
 
-    if(!has_offset && positive_count > p && p > 0){
-      if(!worker)
-        worker.reset(new roll_cpp_worker(X, weighted ? weighted_y : Y, sqrt_weights,
-                                         fit_end));
+    if(has_offset && do_compute_R_sqs){
+      if(start >= block_end){
+        previous_max = current_max;
+        current_max = 0.;
+        block_end = i;
+      }
+      for(std::size_t k = i; k < end; ++k){
+        const double scale = weighted ? sqrt_weights[k] : 1.;
+        current_max = std::max(current_max, scale * std::abs(offsets[k]));
+      }
+    }
+
+    if(positive_count > p && p > 0){
+      if(!worker){
+        if(has_offset && !weighted &&
+           (!fit_y.is_finite() || !X.head_rows(fit_end).is_finite()))
+          Rcpp::stop("The design and response used for fitting must be finite.");
+        worker.reset(new roll_cpp_worker(X, fit_y, sqrt_weights, fit_end));
+      }
       if(!use_rolling_fit)
         worker->factor_window(start, end, positive_count);
       else {
@@ -517,17 +545,33 @@ Rcpp::List roll_cpp(
     } else
       use_rolling_fit = false;
 
+    // We can keep updating the factor even if this window needs a fresh solve.
+    bool use_factor = use_rolling_fit;
+    if(use_factor && has_offset){
+      // Nearly dependent columns can magnify small errors in updated slopes.
+      use_factor = worker->has_full_rank(1e-3);
+      if(use_factor && do_compute_R_sqs){
+        // summary.lm adds the offset back, then subtracts it before
+        // centering. Use its calculation if rounding in either operation
+        // can exceed 64 machine epsilons relative to response variation.
+        const double total = worker->fitted_sum_squares(intercept) + worker->get_ss();
+        const double bound = std::max(previous_max, current_max) * std::sqrt(positive_count);
+        use_factor = std::isfinite(total) &&
+          std::max(bound, std::sqrt(worker->fitted_sum_squares(false))) <= 64. * std::sqrt(total);
+      }
+    }
+
     double *coefficients = out.begin() + this_grp_start * p;
     double *covariance = covariance_size ?
       covariances.begin() + this_grp_start * covariance_size : nullptr;
     double sigma = NA_REAL, r_squared = NA_REAL;
     int rank = p;
-    if(use_rolling_fit && !worker->set_coef(coefficients)){
+    if(use_factor && !worker->set_coef(coefficients)){
       // The solve may have written some entries before detecting cancellation.
       std::fill_n(coefficients, p, NA_REAL);
-      use_rolling_fit = false;
+      use_factor = use_rolling_fit = false;
     }
-    if(use_rolling_fit){
+    if(use_factor){
       if(do_compute_sigmas || covariance){
         const double sigma_squared = worker->get_ss() / (positive_count - p);
         sigma = std::sqrt(sigma_squared);
@@ -552,7 +596,7 @@ Rcpp::List roll_cpp(
         qr.row(j) = scale * X.row(i);
         window_weights[j] = weighted ? w[i] : 1.;
         fitted[j] = Y[i] - (has_offset ? offsets[i] : 0.);
-        response[j] = weighted ? weighted_y[i] : fitted[j];
+        response[j] = fit_y[i];
         ++j;
       }
       residuals = response;

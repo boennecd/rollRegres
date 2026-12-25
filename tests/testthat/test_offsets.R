@@ -1,0 +1,44 @@
+test_that(desc = "offsets retain fresh QR accuracy for nearly collinear columns", code = {
+  i <- seq_len(length.out = 96L)
+  a <- sin(x = i)
+  delta <- 1e-5 * cos(x = 2 * i)
+  x <- cbind(1, a, a + delta)
+  off <- cos(x = i)
+  y <- off + 2 * a + delta + 1e-5 * sin(x = 3 * i)
+  fit <- roll_regres.fit(x = x, y = y, width = 48L, offset = off)
+  errors <- vapply(X = 48:96, FUN = function(end) {
+    rows <- (end - 47L):end
+    ref <- stats::lm.fit(x = x[rows, ], y = y[rows], offset = off[rows])
+    stopifnot(ref$rank == 3L)
+    max(abs(x = fit$coefs[end, ] - ref$coefficients))
+  }, FUN.VALUE = numeric(length = 1L))
+  expect_lt(object = errors[1L], expected = 1e-12)
+  expect_lt(object = max(errors[-1L]), expected = 1e-12)
+})
+
+test_that(desc = "offset fits protect small slopes for nearly constant responses", code = {
+  i <- seq_len(length.out = 128L)
+  x <- cbind(1, sin(x = i))
+  off <- i %% 7L
+  y <- 1e12 + off + 0.001 * sin(x = i) + 0.001 * cos(x = i)
+  fit <- roll_regres.fit(x = x, y = y, width = 16L, offset = off)
+  rows <- 57:72
+  ref <- stats::lm.fit(x = x[rows, ], y = y[rows], offset = off[rows])
+  expect_equal(object = fit$coefs[72L, 2L], expected = unname(obj = ref$coefficients[2L]),
+               tolerance = 1e-11)
+})
+
+test_that(desc = "an almost exact offset fit preserves a small intercept", code = {
+  i <- seq_len(length.out = 64L)
+  x <- cbind(1, rep(x = c(-1, 1), length.out = length(x = i)))
+  off <- i %% 7L
+  y <- off + 0.1 + 1e6 * x[, 2L] + 0.001 * cos(x = i)
+  basic <- roll_regres.fit(x = x, y = y, width = 16L, offset = off)
+  # A relative comparison of both coefficients would hide intercept error.
+  errors <- vapply(X = 17:64, FUN = function(end) {
+    rows <- (end - 15L):end
+    ref <- stats::lm.fit(x = x[rows, ], y = y[rows], offset = off[rows])
+    abs(x = basic$coefs[end, 1L] - ref$coefficients[1L])
+  }, FUN.VALUE = 0)
+  expect_lt(object = max(errors), expected = 1e-11)
+})

@@ -35,6 +35,9 @@
 
 ## Performance and numerical accuracy
 
+* Rolling and expanding fits subtract offsets from the response once and
+  reuse the QR factor across windows. The fitter uses a fresh fit when
+  nearly dependent predictors or rounding in R-squared can affect accuracy.
 * The fitter stores the triangular QR factor by row to speed up updates
   for wide models. It scales the inputs to each Givens rotation before
   computing the new diagonal.

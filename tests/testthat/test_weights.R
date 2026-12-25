@@ -99,8 +99,10 @@ test_that(desc = "weighted R-squared follows lm when large offsets round fitted 
   formula <- y ~ x + offset(off)
   fit <- roll_regres(formula = formula, data = dat, weights = w, width = 5L,
                      do_compute = c("sigmas", "r.squareds", "vcov"))
-  reference <- lm(formula = formula, data = dat[1:5, ], weights = w)
-  expect_weighted_window(fit = fit, row = 5L, reference = reference)
+  for (end in 5:10) {
+    reference <- lm(formula = formula, data = dat[(end - 4L):end, ], weights = w)
+    expect_weighted_window(fit = fit, row = end, reference = reference)
+  }
 })
 
 test_that(desc = "weighted formula fits keep the factor contrasts across windows", code = {
@@ -338,4 +340,29 @@ test_that(desc = "an offset-only forecast needs no weighted response solve", cod
   fit <- roll_regres(formula = y ~ 0 + offset(off), data = dat, weights = w, width = 3L,
                      do_compute = "1_step_forecasts")
   expect_equal(object = unname(obj = fit$one_step_forecasts[4L]), expected = dat$off[4L])
+})
+
+test_that(desc = "offsets adjust fitting rows and the next forecast in both window types", code = {
+  i <- seq_len(length.out = 16L)
+  dat <- data.frame(x = sin(x = i), y = i / 7 + cos(x = i), off = i %% 5L,
+                    w = rep(x = c(1, 0, 0.5, 2), times = 4L))
+  outputs <- c("sigmas", "r.squareds", "vcov", "rank", "df.residual", "1_step_forecasts")
+  for (rolling in c(TRUE, FALSE)) {
+    for (weights in list(NULL, dat$w)) {
+      fit <- roll_regres.fit(x = model.matrix(object = ~ x, data = dat), y = dat$y,
+                             weights = weights, offset = dat$off, width = 8L,
+                             do_downdates = rolling, do_compute = outputs)
+      for (end in c(8L, 9L, 15L)) {
+        rows <- (if (rolling) end - 7L else 1L):end
+        ref <- stats::lm(formula = y ~ x + offset(off), data = dat[rows, ],
+                         weights = weights[rows])
+        expect_weighted_window(fit = fit, row = end, reference = ref)
+        expect_equal(object = fit$rank[[end]], expected = ref$rank)
+        expect_equal(object = fit$df.residual[[end]], expected = ref$df.residual)
+        expect_equal(object = fit$one_step_forecasts[[end + 1L]],
+                     expected = unname(obj = predict(object = ref, newdata = dat[end + 1L, ])),
+                     tolerance = 1e-11)
+      }
+    }
+  }
 })

@@ -1,5 +1,10 @@
 # Rolling model behavior
 
+Keep rolling and expanding fits fast and accurate. Factor the first window
+once. Update the QR factor as rows enter and downdate it as rows leave.
+A weight, offset or optional output alone must not force a fresh fit for
+every window. Document each numerical fallback and test the case it protects.
+
 Match the results from `stats::lm()` on each window of the fitted design
 matrix. Match each requested result, including coefficients,
 standard errors, covariance, residual variance, R-squared, and forecasts.
@@ -9,7 +14,7 @@ meaning across all windows.
 # Numerical tests
 
 Compare new rolling model behavior with a fresh `stats::lm()` fit on each
-complete window. Use the same weights in each reference fit when applicable.
+complete window. Use the same weights and offsets in each reference fit.
 Treat R-squared as undefined when its denominator is zero.
 R-squared can differ from `stats::lm()` when roundoff dominates that denominator.
 Use `stats::lm.fit()` as a reference for low-level unweighted fits. When
@@ -30,5 +35,12 @@ Use at least 5,000 updates after the first fit. With few updates, setup can
 dominate the timing. Test 4, 20, and 100 design columns, including the
 intercept. Time coefficients alone and all optional outputs together.
 For each case, run both rolling windows (`do_downdates = TRUE`) and
-expanding windows (`do_downdates = FALSE`), each with and without weights.
-Use `benchmark/compare.R` to compare revisions on the same inputs.
+expanding windows (`do_downdates = FALSE`). Test all four combinations
+of weights and offsets. This gives 48 cases. Use `benchmark/compare.R`
+to compare revisions on the same inputs.
+
+Check that each ordinary case uses the expected updates and downdates.
+For changes to the fitter, count initial factorizations, updates, downdates
+and fresh fits with temporary counters. Investigate unexpected refits.
+Remove the counters before timing. Compare accuracy with fresh fits and
+report any loss of precision alongside the timings.
