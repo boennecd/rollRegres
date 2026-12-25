@@ -37,7 +37,9 @@ measure <- function(p, mode) {
                     offset = offset, do_downdates = downdates,
                     do_compute = outputs[[mode]])
   }
+  start <- microbenchmark::get_nanotime()
   fit <- run()
+  first_ms <- (microbenchmark::get_nanotime() - start) / 1e6
   # Check all five weight alignments and two later windows before timing.
   for (end in width + c(0:4, updates %/% 2L, updates)) {
     rows <- if (downdates) (end - width + 1L):end else seq_len(length.out = end)
@@ -69,16 +71,21 @@ measure <- function(p, mode) {
     }
   }
   rm(fit)
-  # Batch short calls to reduce timing noise.
-  batch <- if (p <= 8L) 10L else if (p <= 20L) 3L else 1L
-  times <- replicate(n = 5L, expr = {
-    gc()
-    start <- microbenchmark::get_nanotime()
-    for (i in seq_len(length.out = batch)) run()
-    (microbenchmark::get_nanotime() - start) / (1e6 * batch)
-  })
+  # Earlier versions refit every offset window. A single expanding
+  # fit can take minutes. Keep that measurement and label its sample size.
+  batch <- 1L
+  times <- first_ms
+  if (first_ms <= 5000) {
+    if (first_ms < 10) batch <- 10L else if (first_ms < 50) batch <- 3L
+    times <- replicate(n = 5L, expr = {
+      gc()
+      start <- microbenchmark::get_nanotime()
+      for (i in seq_len(length.out = batch)) run()
+      (microbenchmark::get_nanotime() - start) / (1e6 * batch)
+    })
+  }
   data.frame(columns = p, output = mode, downdates = downdates,
-             weighted = weighted, offset = with_offset,
+             weighted = weighted, offset = with_offset, calls = length(x = times) * batch,
              q25_ms = quantile(x = times, probs = 0.25, names = FALSE),
              median_ms = median(x = times),
              q75_ms = quantile(x = times, probs = 0.75, names = FALSE))

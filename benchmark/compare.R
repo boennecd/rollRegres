@@ -1,4 +1,7 @@
 # From a full checkout, run Rscript --vanilla benchmark/compare.R
+# Default: 48 cases against the revision before offset optimization.
+# Expanding offset fits on that revision can take several minutes each.
+# Set ROLLREGRES_BASE to compare with another local Git revision.
 # Add --small to test 1 through 8, 12 and 16 columns. Requires Git, R's
 # package build tools, the package dependencies and microbenchmark.
 # Add --drotg to compare HEAD with the BLAS version of #26.
@@ -7,7 +10,8 @@ flags <- commandArgs(trailingOnly = TRUE)
 stopifnot(all(flags %in% c("--small", "--drotg")))
 Sys.setenv(OMP_NUM_THREADS = 1, OPENBLAS_NUM_THREADS = 1,
            MKL_NUM_THREADS = 1, VECLIB_MAXIMUM_THREADS = 1, BLIS_NUM_THREADS = 1)
-base <- "6925e3426688aa7ceb0b12e14ccdef5d4df90c0a" # PR #24
+base <- Sys.getenv(x = "ROLLREGRES_BASE",
+                   unset = "c546ece0895fa3336c9480ce90be3a0a430f4502") # PR #17
 if ("--drotg" %in% flags)
   base <- "547da3057cb095f389b374f61b84f704e5d11b61" # PR #26 with BLAS DROTG
 head_sha <- system2(command = "git", args = c("rev-parse", "HEAD"), stdout = TRUE)
@@ -21,7 +25,7 @@ install_revision <- function(sha) {
   dir.create(path = source_dir)
   dir.create(path = lib)
   status <- system2(command = "git", args = c("archive", "--format=tar",
-                    "-o", shQuote(string = archive), sha))
+                    "-o", shQuote(string = archive), shQuote(string = sha)))
   if (status != 0L) stop("Cannot archive ", sha, ". Use a full checkout.")
   utils::untar(tarfile = archive, exdir = source_dir)
   status <- system2(command = file.path(bin, "R"),
@@ -43,16 +47,19 @@ measure_revision <- function(lib, case_flags) {
 
 original <- install_revision(sha = base)
 candidate <- install_revision(sha = head_sha)
-cat("Each fit starts with 256 rows and runs 5,000 updates.\n")
-cat("Rolling fits run 5,000 downdates. Expanding fits run none.\n")
+cat("After 256 initial rows, 5,000 rows enter each fit.\n")
+cat("5,000 rows leave rolling windows. None leave expanding windows.\n")
 cat("Median milliseconds per fit. Speedup > 1 favors the candidate.\n")
-for (case_flags in list(character(), "--weighted", "--expanding",
-                        c("--expanding", "--weighted"))) {
+cat("Calls over 5 seconds are timed once. The n columns give call counts.\n")
+cases <- list(character(), "--weighted", "--expanding", c("--expanding", "--weighted"))
+for (case_flags in c(cases, lapply(X = cases, FUN = c, "--offset"))) {
+  cat("Running", case_flags, "\n")
   before <- measure_revision(lib = original, case_flags = case_flags)
   after <- measure_revision(lib = candidate, case_flags = case_flags)
-  keys <- c("columns", "output", "downdates", "weighted")
+  keys <- c("columns", "output", "downdates", "weighted", "offset")
   stopifnot(identical(x = before[keys], y = after[keys]))
-  print(x = data.frame(before[keys], base_ms = before$median_ms,
+  print(x = data.frame(before[keys], base_n = before$calls, candidate_n = after$calls,
+                       base_ms = before$median_ms,
                        candidate_ms = after$median_ms,
                        speedup = before$median_ms / after$median_ms),
         digits = 4, row.names = FALSE)
