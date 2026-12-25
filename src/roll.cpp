@@ -539,11 +539,11 @@ Rcpp::List roll_cpp(
       }
       // Near the offset cutoff, repeated downdates can accumulate slope
       // error. Check the previous factor after 16 window lengths of rows
-      // have left. Refresh only in the decade above the fresh-solve cutoff.
+      // have left. Include factors below the fresh-solve cutoff because
+      // later windows can return to the update path.
       if(has_offset && start - last_offset_check >= 16 * sample_size){
         last_offset_check = start;
-        if(use_rolling_fit && !worker->has_full_rank(10 * offset_tolerance) &&
-           worker->has_full_rank(offset_tolerance))
+        if(use_rolling_fit && !worker->has_full_rank(10 * offset_tolerance))
           use_rolling_fit = false;
       }
       if(!use_rolling_fit)
