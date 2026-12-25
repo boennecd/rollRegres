@@ -244,9 +244,13 @@ roll_regres.fit <- function(
 
   #####
   # compute and return
+  finish <- function(out) {
+    .finish_fit(out = out, x = x, grp = grp, offset = offset, do_compute = do_compute,
+                width = width, do_downdates = do_downdates, weights = weights)
+  }
   if(!do_downdates){
     cl[c("y", "x")] <- list(quote(y), quote(x))
-    return(.finish_fit(eval(cl, environment()), x, grp, offset, do_compute))
+    return(finish(out = eval(expr = cl, envir = environment())))
   }
 
   # find chunks
@@ -261,7 +265,7 @@ roll_regres.fit <- function(
      chunks$grp_idx_stop == nrow(x)){
     # pass through data from start to end
     cl[c("y", "x")] <- list(quote(y), quote(x))
-    return(.finish_fit(eval(cl, environment()), x, grp, offset, do_compute))
+    return(finish(out = eval(expr = cl, envir = environment())))
   }
 
   # Include the next observed group for prediction after the last fit.
@@ -346,7 +350,7 @@ roll_regres.fit <- function(
     }
   }
 
-  .finish_fit(res, x, grp, offset, do_compute)
+  finish(out = res)
 }
 
 .roll_regres.fit <- function(
@@ -362,9 +366,13 @@ roll_regres.fit <- function(
     offset = offset, fit_rows = fit_rows)
 }
 
-.finish_fit <- function(out, x, grp, offset, do_compute){
+.finish_fit <- function(out, x, grp, offset, do_compute, width, do_downdates, weights){
   .dimnames <- dimnames(x)
   ends <- which(!duplicated(x = grp, fromLast = TRUE) & !is.na(x = out$rank))
+  if(!is.null(weights) && all(weights == 1)) weights <- NULL
+  attr(out, "windows") <- list(width = width, rolling = do_downdates,
+                               groups = grp, weights = weights,
+                               full = out$rank[ends] == ncol(x = x))
   attr(out, "prediction") <- list(x = x, offset = offset, ends = ends, ids = grp[ends],
                                   available = ncol(x) == 0L | out$rank[ends] + out$df.residual[ends] > 0L)
   for(field in c("rank", "df.residual")){

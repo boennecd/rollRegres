@@ -302,6 +302,9 @@ test_that(desc = "forecast-only rows use their original design without scaling",
   reference <- lm(formula = y ~ x, data = dat[1:4, ], weights = w)
   expect_equal(object = fit$one_step_forecasts[5L],
                expected = predict(object = reference, newdata = dat[5L, ]))
+  v <- joint_vcov(object = fit, sigma = 1)
+  expect_equal(object = joint_block(object = v, i = 2L, j = 2L),
+               expected = summary(object = reference)$cov.unscaled)
 })
 
 test_that(desc = "weighted rolling estimates agree with lm after hundreds of downdates", code = {

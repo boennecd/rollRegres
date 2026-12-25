@@ -17,6 +17,8 @@ knitr::opts_chunk$set(collapse = TRUE, comment = "#R", error = FALSE)
 This vignette compares the computation time of rolling regressions with
 `rollRegres`, `roll`, and `zoo`. The examples then compare the results for
 expanding windows, grouped observations, and windows with gaps.
+The last example compares pointwise and simultaneous confidence intervals
+over 120 updates.
 
 # Comparisons
 
@@ -354,6 +356,136 @@ stopifnot(
   isTRUE(all.equal(R_out$sigmas   , pck_out$sigmas)),
   isTRUE(all.equal(R_out$r.squared, pck_out$r.squared)))
 ```
+
+# Confidence intervals over 120 updates
+
+A 95% pointwise interval answers a question about one endpoint. If you
+inspect the whole series for a departure from a specified value, use a
+simultaneous band. Its coverage target applies to all selected endpoints
+together.
+
+Start with 40 observations and move the window forward 120 times.
+The model has two slopes of 0.5 and independent standard normal errors.
+We estimate the error scale in each window. The first fit and the 120
+updates give 121 endpoints.
+
+```{r band-data}
+set.seed(seed = 410)
+width <- 40L
+n <- width + 120L
+x <- rnorm(n = n)
+z <- 0.4 * x + rnorm(n = n)
+y <- 1 + 0.5 * x + 0.5 * z + rnorm(n = n)
+dat <- data.frame(y = y, x = x, z = z)
+fit <- roll_regres(formula = y ~ x + z, data = dat, width = width,
+                   do_compute = "sigmas")
+```
+
+## One coefficient
+
+Test whether the slope of `x` equals 0.5 throughout the series.
+A simultaneous test rejects if 0.5 falls outside the band at any endpoint.
+For reproducibility, set the seed before simulating the critical value.
+The helper below returns the row numbers where an interval excludes
+the specified value.
+
+```{r band-slope}
+slope <- confint(object = fit, parm = "x", simultaneous = FALSE)
+set.seed(seed = 411)
+slope_band <- confint(object = fit, parm = "x", simultaneous = TRUE)
+misses <- function(interval, value) {
+  outside <- interval[, "lower"] > value | interval[, "upper"] < value
+  rownames(x = interval)[outside]
+}
+misses(interval = slope, value = 0.5)
+misses(interval = slope_band, value = 0.5)
+```
+
+## A linear combination
+
+Test whether the two slopes are equal throughout the series. Supply
+the weights by name to estimate the difference $\beta_x - \beta_z$.
+The omitted intercept has weight zero. Each call gives coverage for one
+target over time. The two bands do not control the probability of a
+false rejection across both tests together.
+
+```{r band-contrast}
+delta <- c(x = 1, z = -1)
+difference <- confint(object = fit, contrast = delta, simultaneous = FALSE)
+difference_band <- confint(object = fit, contrast = delta, simultaneous = TRUE)
+misses(interval = difference, value = 0)
+misses(interval = difference_band, value = 0)
+```
+
+```{r band-draw, include=FALSE}
+draw_band <- function(point, band, truth, title) {
+  update <- seq_len(length.out = nrow(x = point)) - 1L
+  plot(x = update, y = rowMeans(x = point), type = "n", ylim = range(band, truth),
+       xlab = "Updates since the first fit", ylab = "Estimate", main = title,
+       xaxs = "i", las = 1)
+  shade <- function(interval, colour) {
+    polygon(x = c(update, rev(x = update)),
+            y = c(interval[, "lower"], rev(x = interval[, "upper"])),
+            col = colour, border = NA)
+  }
+  shade(interval = band, colour = "#DCE6F2")
+  shade(interval = point, colour = "#80C5BF")
+  abline(h = truth, lty = 2L, lwd = 2L, col = "#A33618")
+  lines(x = update, y = rowMeans(x = point), lwd = 1.6, col = "#163451")
+  missed <- rownames(x = point) %in% misses(interval = point, value = truth)
+  points(x = update[missed], y = rep.int(x = truth, times = sum(missed)),
+         pch = 21L, bg = "#A33618", col = "white", cex = 1.2)
+  box()
+}
+```
+
+```{r band-figure, echo=FALSE, fig.width=7, fig.height=6.7, fig.alt="The pointwise interval for the first slope misses 0.5 at update 8. Both simultaneous bands include their reference lines throughout."}
+old <- par(mfrow = c(2, 1), mar = c(3.6, 4.1, 2.1, 0.8), mgp = c(2.2, 0.7, 0),
+           oma = c(0, 0, 2, 0))
+draw_band(point = slope, band = slope_band, truth = 0.5, title = "Slope of x")
+legend(x = "top", inset = c(0, -0.37), xpd = NA, horiz = TRUE, bty = "n", cex = 0.8,
+       seg.len = 1.5, x.intersp = 0.7,
+       legend = c("Estimate", "True value", "95% pointwise", "95% simultaneous"),
+       col = c("#163451", "#A33618", "#80C5BF", "#DCE6F2"),
+       lty = c(1, 2, 1, 1), lwd = c(2, 2, 9, 9))
+draw_band(point = difference, band = difference_band, truth = 0,
+          title = "Slope of x minus slope of z")
+par(old)
+```
+
+At update 8 (row 48, marked by the red dot), the pointwise interval for the slope of `x`
+excludes 0.5. The simultaneous band includes 0.5 at every update.
+Both intervals for the slope difference include zero throughout this
+particular series.
+
+## How often does the whole path cover the truth?
+
+For a separate simulation, we kept the predictors fixed and generated
+20,000 independent response series. We refitted every series and reused
+the two critical values above because the design and window boundaries
+stayed fixed. Each band used the default of 49,999 calibration draws.
+The table reports the percentage of series that passed each coverage
+check at the nominal 95% level.
+
+| Target | Pointwise at last endpoint | Pointwise at all 121 endpoints | Simultaneous at all 121 endpoints |
+|:--|--:|--:|--:|
+| Slope of `x` | 94.79% | 45.17% | 94.63% |
+| Slope of `x` minus slope of `z` | 94.97% | 45.09% | 94.89% |
+
+Pointwise coverage was close to 95% at the last endpoint. The chance
+of covering the entire path with those same intervals was much lower.
+Both simultaneous bands gave close to 95% coverage across all endpoints.
+Near 95%, the Monte Carlo standard error from the 20,000 validation
+series alone is about 0.15 percentage points. Repeating the calibration
+with different seeds adds about 0.10 percentage points of standard
+deviation in coverage. Run `Rscript --vanilla benchmark/coverage.R` from
+the source repository with the package installed to repeat the experiment.
+
+The calibration assumes independent Gaussian errors conditional on the
+design. It reuses each simulated observation wherever windows overlap and
+recomputes the residual scale in each window. For a known common error
+standard deviation, supply `sigma` to `confint()`. Choose the contrast
+and endpoints before looking at the responses.
 
 # Session info
 

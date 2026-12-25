@@ -2,14 +2,19 @@
 # Add --small to test 1 through 8, 12 and 16 columns. Requires Git, R's
 # package build tools, the package dependencies and microbenchmark.
 # Add --drotg to compare HEAD with the BLAS version of #26.
+# Add --joint to compare the original outputs with PR #28.
 # Both builds use the active compiler flags. Only committed changes are timed.
 flags <- commandArgs(trailingOnly = TRUE)
-stopifnot(all(flags %in% c("--small", "--drotg")))
+stopifnot(all(flags %in% c("--small", "--drotg", "--joint")))
 Sys.setenv(OMP_NUM_THREADS = 1, OPENBLAS_NUM_THREADS = 1,
            MKL_NUM_THREADS = 1, VECLIB_MAXIMUM_THREADS = 1, BLIS_NUM_THREADS = 1)
 base <- "6925e3426688aa7ceb0b12e14ccdef5d4df90c0a" # PR #24
 if ("--drotg" %in% flags)
   base <- "547da3057cb095f389b374f61b84f704e5d11b61" # PR #26 with BLAS DROTG
+if ("--joint" %in% flags) {
+  base <- "1aa52223fbbfa2f7f4eb90ad9203b7de693e089d" # PR #28
+  flags <- setdiff(x = flags, y = "--joint")
+}
 head_sha <- system2(command = "git", args = c("rev-parse", "HEAD"), stdout = TRUE)
 bin <- R.home(component = "bin")
 
