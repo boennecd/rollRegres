@@ -550,8 +550,9 @@ Rcpp::List roll_cpp(
     // We can keep updating the factor even if this window needs a fresh solve.
     bool use_factor = use_rolling_fit;
     if(use_factor && has_offset){
-      // Nearly dependent columns can magnify small errors in updated slopes.
-      use_factor = worker->has_full_rank(1e-3);
+      // A small diagonal relative to its column norm can amplify slope errors.
+      // This cutoff selects a fresh solve. It does not determine the fitted rank.
+      use_factor = worker->has_full_rank(1e-4);
       if(use_factor && check_offset){
         // summary.lm adds the offset back, then subtracts it before
         // centering. Use its calculation if rounding in either operation

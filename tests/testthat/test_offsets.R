@@ -51,3 +51,23 @@ test_that(desc = "an intercept alone has zero R-squared with a large offset", co
                          do_compute = "r.squareds")
   expect_equal(object = fit$r.squareds[8:12], expected = rep(x = 0, times = 5L))
 })
+
+test_that(desc = "offset and preadjusted responses use the same QR updates for a time trend", code = {
+  i <- seq_len(length.out = 5256L)
+  x <- cbind(1, 1e5 + i)
+  off <- i %% 7L
+  y <- off + rep(x = c(2, 1, 2, 0), length.out = length(x = i))
+  fit <- roll_regres.fit(x = x, y = y, width = 256L, offset = off)
+  adjusted <- roll_regres.fit(x = x, y = y - off, width = 256L)
+  # The second diagonal divided by its column norm is about 7e-4.
+  # Identical inputs to the same QR path should give identical coefficients.
+  expect_identical(object = fit$coefs, expected = adjusted$coefs)
+
+  # Check the slope separately so the large intercept cannot hide drift.
+  for (end in c(256L, 257L, 5256L)) {
+    rows <- (end - 255L):end
+    ref <- stats::lm.fit(x = x[rows, ], y = y[rows], offset = off[rows])
+    expect_identical(object = ref$rank, expected = 2L)
+    expect_lt(object = abs(x = fit$coefs[end, 2L] - ref$coefficients[2L]), expected = 1e-9)
+  }
+})
