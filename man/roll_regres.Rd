@@ -14,7 +14,9 @@ roll_regres(
   do_compute = character(),
   grp = NULL,
   do_downdates = TRUE,
-  min_obs = NULL
+  min_obs = NULL,
+  weights = NULL,
+  offset = NULL
 )
 
 \method{coef}{roll_regres}(object, ...)
@@ -22,28 +24,37 @@ roll_regres(
 \method{vcov}{roll_regres}(object, se = FALSE, ...)
 }
 \arguments{
-\item{formula}{as \code{formula} in \code{\link[stats]{lm}}.}
+\item{formula}{a model formula as in \code{\link[stats]{lm}}.}
 
-\item{data}{an optional \code{data.frame} containing the variables in the model.}
+\item{data}{an optional data frame containing the model variables.}
 
-\item{width}{integer with the width of the moving window. Only used if
-\code{do_downdates == TRUE}.}
+\item{width}{integer window width in rows, or in group units with \code{grp}.
+For expanding fits, this sets the initial window width.}
 
-\item{contrasts}{list passed to \code{\link[stats:model.matrix]{model.matrix.default}}s
-\code{contrasts.arg} argument.}
+\item{contrasts}{an optional list for the \code{contrasts.arg} argument of
+\code{\link[stats]{model.matrix}}.}
 
 \item{do_compute}{character vector of optional outputs. See Details in
-\code{\link{roll_regres}} for the supported values.}
+\code{\link{roll_regres}}.}
 
-\item{grp}{integer vector to be used if you e.g., want to run the regression
-over weekly blocks of data. See "Details" in \code{\link{roll_regres}}.}
+\item{grp}{an optional integer vector with one group ID per input row.
+Order the rows by group ID, from smallest to largest, and repeat the ID
+for each row in the group. For example, \code{c(1L, 1L, 3L)} groups the
+first two rows together and places the third row in group 3.
+Rows with the same ID enter and leave the window together.}
 
-\item{do_downdates}{logical which is \code{TRUE} if you want a rolling
-window regressions. Otherwise, an expanding window is used.}
+\item{do_downdates}{logical. Use \code{TRUE} for a rolling window or
+\code{FALSE} to expand the window from the start of the data.}
 
-\item{min_obs}{positive integer with minimum number of observation that are
-required in a window. Useful if there are gaps in \code{grp} or unequal
-number of observations for each \code{grp}.}
+\item{min_obs}{minimum number of rows in a rolling window. The default
+is twice the number of design matrix columns.}
+
+\item{weights}{an optional numeric vector with one finite, nonnegative
+weight per observation. The formula interface evaluates it in \code{data},
+as in \code{\link[stats]{lm}}.}
+
+\item{offset}{an optional numeric vector with one fixed offset per row.
+The formula interface adds this vector to any offsets in the formula.}
 
 \item{object}{a fit from \code{roll_regres()} or \code{roll_regres.fit()}.}
 
@@ -62,13 +73,13 @@ input rows. Slice \code{[, , i]} corresponds to coefficient row \code{i}.
 With \code{se = TRUE}, \code{vcov()} returns an \code{n * p} matrix of
 standard errors with the same dimnames as the coefficient matrix.
 \code{vcov()} requires a fit computed with \code{do_compute = "vcov"}.
-Covariance entries are \code{NA} for rows without a fit and \code{NaN} for
-fitted windows with zero residual degrees of freedom.
+Covariance entries are \code{NA} for rows without a fit or for aliased
+coefficients. With zero residual degrees of freedom, the covariance of
+estimable coefficients is undefined (\code{NaN}).
 }
 \description{
-Method for fast rolling and expanding regression models. I.e.,
-linear models estimated over a moving window or expanding window of data.
-The function assumes that data is ordered.
+Fit a linear model like \code{\link[stats]{lm}} over a rolling
+or expanding window. See Details for differences from \code{lm}.
 }
 \details{
 \code{do_compute} can include any of the following values.
@@ -76,14 +87,28 @@ The function assumes that data is ordered.
   \item{\code{"sigmas"}}{Residual standard deviations.}
   \item{\code{"r.squareds"}}{\eqn{R^2} values.}
   \item{\code{"1_step_forecasts"}}{Out-of-sample forecasts for the next period.}
+  \item{\code{"rank"}}{Rank of the fitted design in each window.}
+  \item{\code{"df.residual"}}{Number of positive-weight rows minus the fitted rank.}
   \item{\code{"vcov"}}{Coefficient covariance matrices.}
 }
 
-\code{grp} is a sorted integer vector if you want to make "block" updates.
-E.g., \code{grp} could be an integer vector with the week number. The
-\code{width} argument is relative to the \code{grp} argument if the
-\code{grp} argument is not \code{NULL}. The indices of \code{grp} should
-match with the other data objects.
+The formula interface builds the design matrix once. All windows use the
+same factor contrasts and formula transformations. Missing model values
+cause an error.
+
+Each coefficient row corresponds to the window ending at that row or
+group. All rows in a group share the same fit. A forecast uses the
+preceding observed row's or group's fit, including across gaps in group
+IDs. Rows without a fit have missing coefficients.
+If no rolling window meets \code{min_obs}, the fitter warns and returns
+\code{NULL}.
+
+Zero-weight rows keep their window positions and count toward \code{min_obs}.
+If all weights in a window are zero, forecasts from that window are missing
+for models with coefficients.
+
+Forecasts omit aliased coefficients and can
+return a value for a new row whose prediction is not estimable.
 
 See \code{vignette("Comparisons", package = "rollRegres")} for further
 examples.
@@ -107,9 +132,10 @@ out <- roll_regres(
  do_compute = c("sigmas", "r.squareds", "1_step_forecasts"))
 lapply(out, tail)
 
-# compute coefficient covariance and standard errors
+# compute coefficient covariance and standard errors with weights
+df$w <- seq_len(length.out = n)
 out <- roll_regres(formula = y ~ X1 + X2, data = df, width = 45L,
-                   do_compute = "vcov")
+                   weights = w, do_compute = "vcov")
 vcov(object = out)[, , n]
 tail(x = vcov(object = out, se = TRUE))
 

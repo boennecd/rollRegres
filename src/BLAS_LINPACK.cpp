@@ -1,15 +1,49 @@
 #include "BLAS_LINPACK.h"
-#include "R_ext/BLAS.h"
+#include "qr_updates.h"
 #include "R_ext/Lapack.h"
 #include "R_ext/Linpack.h"
+#include <type_traits>
 
-void dtrsm(
-    const char *side, const char *uplo, const char *transa, const char *diag,
-    const int *m, const int *n, const double *alpha, const double *a,
-    const int *lda, double *b, const int *ldb){
-  return F77_CALL(dtrsm)(
-      side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb
-      FCONE FCONE FCONE FCONE);
+// For short rows, let the compiler unroll the triangular loops. Dispatch
+// once per group. All sizes use the same arithmetic and storage.
+template<class F>
+static auto with_columns(int p, F run){
+  switch(p){
+    case 1: return run(std::integral_constant<int, 1>{});
+    case 2: return run(std::integral_constant<int, 2>{});
+    case 3: return run(std::integral_constant<int, 3>{});
+    case 4: return run(std::integral_constant<int, 4>{});
+    case 5: return run(std::integral_constant<int, 5>{});
+    case 6: return run(std::integral_constant<int, 6>{});
+    default: return run(p);
+  }
+}
+
+void update_rows(double *r, int p, const double *x, const double *y,
+                 std::size_t count, double *z, double &rho,
+                 double *c, double *s, double *work){
+  with_columns(p, [&](auto columns){
+    for(std::size_t i = 0; i < count; ++i, x += p)
+      rolling_qr::update(r, columns, x, z, y[i], rho, c, s, work);
+  });
+}
+
+bool downdate_rows(double *r, int p, const double *x, const double *y,
+                   std::size_t count, double *z, double &rho,
+                   double *c, double *s, double *work){
+  return with_columns(p, [&](auto columns){
+    for(std::size_t i = 0; i < count; ++i, x += p){
+      if(!rolling_qr::downdate(r, columns, x, z, y[i], rho, c, s, work))
+        return false;
+      // The product is sqrt(1 - leverage). Near unit leverage, rebuild.
+      double product = 1.;
+      for(int j = 0; j < columns; ++j)
+        product *= c[j];
+      if(product < 0.1)
+        return false;
+    }
+    return true;
+  });
 }
 
 void factor_first_window(double *x, int rows, int cols, double *qty,

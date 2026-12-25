@@ -1,47 +1,14 @@
+#include <R_ext/Applic.h>
 #include "R_ext/RS.h" /* for e.g., `F77_CALL` macro */
 #include "arma.h"
 #include "BLAS_LINPACK.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
-#include <cstring>
+#include <numeric>
 #include <sstream>
 #include <array>
-
-static constexpr int i_one = 1L;
-static constexpr double d_one = 1;
-static constexpr char C_L = 'L', C_U = 'U', C_N = 'N';
-
-extern "C" {
-  void F77_NAME(dchud)(
-      double*, const int*, const int*, const double*, double*, const int*,
-      const int*, const double*, double*,
-      double*, double*);
-  void F77_NAME(dchdd)(
-      double*, const int*, const int*, const double*, double*, const int*,
-      const int*, const double*, double*, double*, double*, int*);
-}
-
-/* see https://stats.stackexchange.com/a/72215/81865 */
-inline double
-  update_sse(const double x, double &sse, unsigned int &t, double &x_bar){
-    t += 1L;
-    double e_t = x - x_bar;
-    x_bar += e_t / t;
-    sse += e_t * (x - x_bar);
-    return sse;
-}
-
-/* TODO: assume that the reverse is also stable */
-inline double
-  downdate_sse(const double x, double &sse, unsigned int &t, double &x_bar){
-    double e_t = x - x_bar;
-    /* TODO: large number minus small number -- likely not good */
-    x_bar = (t / (t - 1.)) * x_bar -  x / (t - 1.);
-    sse -= e_t * (x - x_bar);
-    t -= 1L;
-    return sse;
-  }
 
 inline double dot(const double *x, const double *y, const unsigned int p){
   double out = 0;
@@ -143,7 +110,7 @@ public:
     start_(0L), end_(0L)
   {
 #ifdef ROLL_DEBUG
-    if(grp and grp->n_elem != n)
+    if(grp and grp->n_elem < n)
       throw std::invalid_argument("invalid 'grp' size and 'n'");
 #endif
 
@@ -190,19 +157,21 @@ public:
 
 /* Does essentially as described in the LINPACK guide */
 class roll_cpp_worker {
-  const double *last_coef = nullptr;
   using dptr = std::unique_ptr<double[]>;
 
-  const arma::mat X_T;
+  arma::mat X_T;
   const arma::vec &Y;
+  const arma::rowvec &sqrt_weights;
   const int n, p;
+  arma::vec norm_bounds, diagonal_scale;
 
   dptr
-    /* upper triangular factor of the design matrix */
+    /* upper triangular R stored by rows */
     R     = dptr(new double[X_T.n_rows * X_T.n_rows]()),
     /* contains the first p elements of Q^\top y */
     z     = dptr(new double[p]()),
-    /* needed in Fortran calls */
+    /* Reuse the scratch row and Givens rotations across windows. */
+    work  = dptr(new double[p]),
     s     = dptr(new double[p]),
     c     = dptr(new double[p]);
 
@@ -219,30 +188,74 @@ class roll_cpp_worker {
 #endif
   }
 
-  void factor_window(const arma::mat &X, const std::size_t start,
-                     const std::size_t end) {
+public:
+  roll_cpp_worker(const arma::mat &X, const arma::vec &Y,
+                  const arma::rowvec &sqrt_weights,
+                  std::size_t fit_end)
+    : X_T(X.head_rows(fit_end).t()), Y(Y), sqrt_weights(sqrt_weights), n(fit_end),
+      p(X.n_cols), diagonal_scale(p)
+  {
+    if(p > 0 && !sqrt_weights.empty()){
+      for(std::size_t i = 0; i < fit_end; ++i){
+        if(sqrt_weights[i] == 0.)
+          X_T.col(i).zeros();
+        else
+          X_T.col(i) *= sqrt_weights[i];
+      }
+      if(!Y.is_finite())
+        Rcpp::stop("The weighted response must be finite.");
+      if(!X_T.is_finite())
+        Rcpp::stop("The weighted design must be finite.");
+    }
+    // Bound every window's column norms once, after weighting.
+    norm_bounds = std::sqrt(n) * arma::max(arma::abs(X_T), 1);
+  }
+
+  void factor_window(const std::size_t start, const std::size_t end, const int rows) {
     check_start_end(start, end);
-    arma::mat qr = X.rows(start, end - 1);
-    arma::vec qty = Y.subvec(start, end - 1);
-    const int rows = end - start;
+    const int window_rows = end - start;
+    arma::mat qr;
+    arma::vec qty;
+    if(rows == window_rows){
+      qr = X_T.cols(start, end - 1).t();
+      qty = Y.subvec(start, end - 1);
+    } else {
+      // Match lm.wfit's row selection before applying the Householder reflections.
+      arma::uvec positive_rows(rows);
+      std::size_t j = 0;
+      for(std::size_t i = start; i < end; ++i)
+        if(sqrt_weights[i] > 0.)
+          positive_rows[j++] = i;
+      qr = X_T.cols(positive_rows).t();
+      qty = Y.elem(positive_rows);
+    }
     if(p > 0){
       factor_first_window(qr.memptr(), rows, p, qty.memptr(), c.get());
-      for(int j = 0; j < p; ++j)
-        std::copy_n(qr.colptr(j), j + 1,
-                    R.get() + static_cast<std::size_t>(j) * p);
+      for(int j = 0; j < p; ++j){
+        for(int i = 0; i <= j; ++i)
+          R[static_cast<std::size_t>(i) * p + j] = qr(i, j);
+        diagonal_scale[j] = std::abs(qr(j, j));
+      }
       std::copy_n(qty.memptr(), p, z.get());
     }
     ss_sqrt = rows > p ? arma::norm(qty.tail(rows - p), 2) : 0.;
     ss_sqrt_scale = ss_sqrt;
   }
 
-public:
-  roll_cpp_worker
-  (const arma::mat &X, const arma::vec &Y , const std::size_t start,
-   const std::size_t end):
-  X_T(X.t()), Y(Y), n(X.n_rows), p(X.n_cols)
-  {
-    factor_window(X, start, end);
+  bool has_full_rank(double tolerance) const {
+    // Test the diagonal against the original column norm, as in lm's QR.
+    for(int col = 0; col < p; ++col){
+      const double diagonal = std::abs(R[static_cast<std::size_t>(col) * p + col]);
+      // Only gather a strided column near the cutoff or for unusual scales.
+      if(std::isfinite(diagonal) && diagonal > 2. * tolerance * norm_bounds[col])
+        continue;
+      for(int i = 0; i <= col; ++i)
+        work[i] = R[static_cast<std::size_t>(i) * p + col];
+      const arma::vec column(work.get(), col + 1, false);
+      if(!(diagonal > tolerance * arma::norm(column, 2)))
+        return false;
+    }
+    return true;
   }
 
   void update
@@ -250,53 +263,39 @@ public:
   {
     check_start_end(start, end);
 
-    const double *X_t_p, *y_p;
-    unsigned int k;
-
-    for(k = start, X_t_p = X_T.begin() + start * p, y_p = Y.memptr() + start;
-        k < end; ++k, X_t_p += p, ++y_p)
-      F77_CALL(dchud)(
-          R.get(), &p, &p, X_t_p,
-          z.get(), &p, &i_one, y_p, &ss_sqrt, &c[0], &s[0]);
+    update_rows(R.get(), p, X_T.colptr(start), Y.memptr() + start, end - start,
+                z.get(), ss_sqrt, c.get(), s.get(), work.get());
     ss_sqrt_scale = std::max(ss_sqrt_scale, ss_sqrt);
   }
 
-  void downdate
+  bool downdate
   (const std::size_t start, const std::size_t end)
   {
     check_start_end(start, end);
 
-    const double *X_t_p, *y_p;
-    unsigned int k;
-    int info;
-
-    for(k = start, X_t_p = X_T.begin() + start * p, y_p = Y.memptr() + start;
-        k < end; ++k, X_t_p += p, ++y_p){
-      F77_CALL(dchdd)(
-          R.get(), &p, &p, X_t_p,
-          z.get(), &p, &i_one, y_p, &ss_sqrt, &c[0], &s[0], &info);
-
-      // With info = -1, R still describes the window before the row removal.
-      // With info = 1, dchdd updated R and z, so we can compute the coefficients.
-      // Roundoff can prevent the residual norm downdate near an exact fit.
-      // dchdd then sets ss_sqrt to -1, which requests a fresh factorization
-      // if the caller needs the residual norm.
-      if(info < 0)
-        throw std::runtime_error(
-            "'dchdd' failed with code " + std::to_string(info));
-    }
+    return downdate_rows(R.get(), p, X_T.colptr(start), Y.memptr() + start,
+                         end - start, z.get(), ss_sqrt, c.get(), s.get(), work.get());
   }
 
-  void set_coef(double *out) {
-    last_coef = out;
-
-    /* copy first elements of Q^\top y */
-    for(int j = 0; j < p; ++j)
-      *(out + j) = z[j];
-
-    dtrsm(
-      &C_L, &C_U, &C_N, &C_N, &p, &i_one, &d_one, R.get(), &p,
-      out, &p);
+  bool set_coef(double *out) const {
+    const double cutoff = std::sqrt(std::numeric_limits<double>::epsilon());
+    // Use DQRSL's descending subtraction order with contiguous rows.
+    for(int i = p - 1; i >= 0; --i){
+      const double *row = R.get() + static_cast<std::size_t>(i) * p;
+      double value = z[i];
+      // Opposing terms can cancel even when z[i] starts at zero.
+      double peak = std::abs(value);
+      for(int j = p - 1; j > i; --j){
+        value -= row[j] * out[j];
+        peak = std::max(peak, std::abs(value));
+      }
+      // A drop of half the significant digits can expose differences
+      // between fused operations and lm's BLAS rounding. Refit this window.
+      if(std::abs(value) < cutoff * peak)
+        return false;
+      out[i] = value / row[i];
+    }
+    return true;
   }
 
   void set_covariance(double *out, const double sigma_squared) const {
@@ -306,8 +305,11 @@ public:
       return;
     }
 
-    // DPOTRI overwrites the factor. Keep R for later window updates.
-    std::copy_n(R.get(), size, out);
+    // Copy directly into the output in DPOTRI's original upper layout.
+    // The lower path has a different rounding order on some BLAS builds.
+    for(std::size_t col = 0; col < static_cast<std::size_t>(p); ++col)
+      for(std::size_t row = 0; row <= col; ++row)
+        out[row + col * p] = R[row * p + col];
     const int info = invert_crossproduct(out, p);
     if(info != 0)
       throw std::runtime_error("'dpotri' failed with code " + std::to_string(info));
@@ -321,29 +323,72 @@ public:
       }
   }
 
-  void recover_residual_norm(const arma::mat &X, const std::size_t start,
-                             const std::size_t end) {
+  bool small_residual(const bool need_residual_norm) const {
+    constexpr double tolerance = 1e-6;
+    if(!need_residual_norm){
+      // With an intercept z[0] is the scaled mean. Refit when it dwarfs
+      // both the slopes' contributions and the residual norm.
+      const double cutoff = tolerance * std::abs(z[0]);
+      return p > 1 && ss_sqrt < cutoff &&
+        std::all_of(z.get() + 1, z.get() + p, [cutoff](double value){
+          return std::abs(value) < cutoff;
+        });
+    }
+
+    // Keep the squared residual normal. Below the upper bound, overflow
+    // of the fitted sum of squares implies that we need a refit.
+    const double lower = std::sqrt(std::numeric_limits<double>::min());
+    const double upper = tolerance * std::sqrt(std::numeric_limits<double>::max());
+    if(ss_sqrt >= lower && ss_sqrt < upper)
+      return get_ss() < tolerance * tolerance * fitted_sum_squares(false);
+
+    // Squaring both norms could give 0 < 0 or Inf < Inf. Accumulate
+    // the fitted norm with scaling and compare the norms directly.
+    double fitted = 0.;
+    for(int j = 0; j < p; ++j)
+      fitted = std::hypot(fitted, z[j]);
+    return fitted > 0. && ss_sqrt / fitted < tolerance;
+  }
+
+  void recover_factor(const std::size_t start, const std::size_t end,
+                      const bool need_residual_norm, const int rows) {
     // A large decrease can amplify roundoff in the sum of squares, even
-    // when the downdate succeeds. Rebuild R and z as well as the norm so
-    // later updates use the recovered fit.
+    // when the downdate succeeds. Roundoff can also dominate a small
+    // residual norm across successive fits.
     constexpr double norm_drop_factor = 64.;
-    if(ss_sqrt < ss_sqrt_scale / norm_drop_factor)
-      factor_window(X, start, end);
+    // A shrinking predictor can leave roundoff in both the diagonal
+    // and its column norm. Their ratio alone cannot detect lost rank.
+    for(int j = 0; j < p; ++j){
+      const double diagonal = std::abs(R[static_cast<std::size_t>(j) * p + j]);
+      if(diagonal < diagonal_scale[j] / norm_drop_factor){
+        factor_window(start, end, rows);
+        return;
+      }
+      diagonal_scale[j] = std::max(diagonal_scale[j], diagonal);
+    }
+    if(ss_sqrt < ss_sqrt_scale / norm_drop_factor ||
+       small_residual(need_residual_norm))
+      factor_window(start, end, rows);
   }
 
   double get_ss() const {
     return ss_sqrt * ss_sqrt;
   }
 
-  double predict(const std::size_t i_new) {
-#ifdef ROLL_DEBUG
-    if(!last_coef)
-      throw std::logic_error("'predict' called before 'set_coef'");
-    if((int)i_new >= n)
-      throw std::invalid_argument("Invalid 'i_new'");
-#endif
-    return dot(last_coef, X_T.memptr() + i_new * p, p);
+  double fitted_sum_squares(const bool intercept) const {
+    const int first = intercept ? 1 : 0;
+    // With an intercept, Q's first column spans sqrt(weights). Its
+    // coordinate accounts for the weighted mean of the fitted values.
+    return dot(z.get() + first, z.get() + first, p - first);
   }
+
+  double r_squared(const bool intercept) const {
+    if(intercept && p == 1)
+      return 0.;
+    const double mss = fitted_sum_squares(intercept);
+    return mss / (mss + get_ss());
+  }
+
 };
 
 //' @import Rcpp
@@ -355,9 +400,39 @@ Rcpp::List roll_cpp(
     const bool do_compute_sigmas, const bool do_1_step_forecasts,
     arma::ivec grp, const bool use_grp, const bool do_downdates,
     const bool use_min_obs = false, const int min_obs = 0L,
-    const bool do_compute_vcov = false){
+    const bool do_compute_vcov = false,
+    Rcpp::Nullable<Rcpp::NumericVector> weights = R_NilValue,
+    const bool intercept = false,
+    Rcpp::Nullable<Rcpp::NumericVector> offset = R_NilValue, const int fit_rows = -1){
   const std::size_t n = X.n_rows, p = X.n_cols, too_low = p * 2L;
-  const bool compute_residual_norm = do_compute_R_sqs or do_compute_sigmas or do_compute_vcov;
+  const std::size_t fit_end = fit_rows < 0 ? n : static_cast<std::size_t>(fit_rows);
+  if(fit_end == 0 || fit_end > n)
+    Rcpp::stop("Invalid number of rows for fitting.");
+  const bool weighted = weights.isNotNull();
+  const bool has_offset = offset.isNotNull();
+  Rcpp::NumericVector w, offsets;
+  arma::rowvec sqrt_weights;
+  arma::vec weighted_y;
+  std::vector<std::size_t> positive_counts;
+  if(has_offset){
+    offsets = Rcpp::NumericVector(offset.get());
+    if(static_cast<std::size_t>(offsets.size()) != n)
+      Rcpp::stop("Supply one offset for each row.");
+  }
+  if(weighted){
+    w = Rcpp::NumericVector(weights.get());
+    if(static_cast<std::size_t>(w.size()) != n)
+      Rcpp::stop("Supply one weight for each row.");
+    positive_counts.resize(fit_end + 1);
+    sqrt_weights.set_size(fit_end);
+    weighted_y.set_size(fit_end);
+    for(std::size_t i = 0; i < fit_end; ++i){
+      positive_counts[i + 1] = positive_counts[i] + (w[i] > 0.);
+      sqrt_weights[i] = std::sqrt(w[i]);
+      const double response = Y[i] - (has_offset ? offsets[i] : 0.);
+      weighted_y[i] = w[i] > 0. ? sqrt_weights[i] * response : 0.;
+    }
+  }
 
   /* initalize output */
   auto set_num_vec = [&](const bool not_empty){
@@ -367,6 +442,7 @@ Rcpp::List roll_cpp(
     std::fill(out.begin(), out.end(), NA_REAL);
     return out;
   };
+  Rcpp::IntegerVector ranks(n, NA_INTEGER), residual_df(n, NA_INTEGER);
   Rcpp::NumericMatrix out(p, n); // notice other order
   std::fill(out.begin(), out.end(), NA_REAL);
 
@@ -386,31 +462,25 @@ Rcpp::List roll_cpp(
 
   /* define intermediates */
   bool is_first = true, do_warn = false;
-  double y_bar = 0., ss_tot = 0.;
-  unsigned int t = 0L;
 
-  roll_cpp_indices idxs = ([&]{
-    const arma::ivec *ptr = use_grp ? &grp : nullptr;
-    return roll_cpp_indices(n, window, ptr, use_min_obs, min_obs);
-  })();
+  roll_cpp_indices idxs(fit_end, window, use_grp ? &grp : nullptr, use_min_obs, min_obs);
 
-  std::size_t
-    delete_start = do_downdates ? -1L : 0L, delete_end = 0L,
-    this_grp_start = -1L;
+  std::size_t this_grp_start = -1L;
 
   std::unique_ptr<roll_cpp_worker> worker;
+  bool use_rolling_fit = false;
+  const bool need_residual_norm = do_compute_sigmas || do_compute_R_sqs || do_compute_vcov;
 
   /* compute values */
-  for(unsigned int i = 0L; i < n; i = idxs.end()){
+  for(std::size_t i = 0; i < fit_end; i = idxs.end()){
     const std::size_t old_start = idxs.start(), old_end = idxs.end();
     if(!is_first)
       idxs.move(do_downdates);
-    const std::size_t sample_size = idxs.end() - idxs.start();
-    if(sample_size < p)
-      throw std::invalid_argument("window has " + std::to_string(sample_size) +
-                                  " rows for " + std::to_string(p) + " coefficients");
-
-    if(is_first){ // setup worker
+    const std::size_t start = idxs.start(), end = idxs.end();
+    const std::size_t sample_size = end - start;
+    const std::size_t positive_count = weighted ?
+      positive_counts[end] - positive_counts[start] : sample_size;
+    if(is_first){
       if(use_grp){
         /* need to find `this_grp_start` */
         int last_grp = grp[idxs.end() - 1L];
@@ -423,86 +493,134 @@ Rcpp::List roll_cpp(
 
       is_first = false;
 
-      worker.reset(new roll_cpp_worker(
-          X, Y, idxs.start(), idxs.end()));
-
-      if(do_compute_R_sqs)
-        while(t < sample_size)
-          update_sse(Y[t], ss_tot, t, y_bar);
-
     } else {
       this_grp_start = old_end;
-
-      /* updates */
-      worker->update(old_end, idxs.end());
-      for(unsigned int k = old_end; k < idxs.end() and do_compute_R_sqs;
-          ++k)
-        update_sse(Y[k], ss_tot, t, y_bar);
-
-      /* downdates */
-      if(do_downdates){
-        delete_start = old_start;
-        delete_end = idxs.start();
-
-        if(delete_start < delete_end)
-          worker->downdate(delete_start, delete_end);
-
-        for(unsigned int k = delete_start;
-            k < delete_end and do_compute_R_sqs; ++k)
-          downdate_sse(Y[k], ss_tot, t, y_bar);
-      }
     }
 
     if(!do_warn and sample_size < too_low)
       do_warn = true;
 
-    if(compute_residual_norm)
-      worker->recover_residual_norm(X, idxs.start(), idxs.end());
+    if(!has_offset && positive_count > p && p > 0){
+      if(!worker)
+        worker.reset(new roll_cpp_worker(X, weighted ? weighted_y : Y, sqrt_weights,
+                                         fit_end));
+      if(!use_rolling_fit)
+        worker->factor_window(start, end, positive_count);
+      else {
+        worker->update(old_end, end);
+        if(old_start < start && !worker->downdate(old_start, start)){
+          worker->factor_window(start, end, positive_count);
+        } else
+          worker->recover_factor(start, end, need_residual_norm, positive_count);
+      }
+      use_rolling_fit = worker->has_full_rank(1e-6);
+    } else
+      use_rolling_fit = false;
 
-    const std::size_t coef_start = this_grp_start * p;
-    worker->set_coef(out.begin() + coef_start);
-
-    /* copy values */
-    {
-      double *o = out.begin(), *o_copy = o + coef_start;
-      for(unsigned int k = this_grp_start; k < idxs.end(); ++k)
-        std::memcpy(o + k * p, o_copy, p * sizeof(double));
+    double *coefficients = out.begin() + this_grp_start * p;
+    double *covariance = covariance_size ?
+      covariances.begin() + this_grp_start * covariance_size : nullptr;
+    double sigma = NA_REAL, r_squared = NA_REAL;
+    int rank = p;
+    if(use_rolling_fit && !worker->set_coef(coefficients)){
+      // The solve may have written some entries before detecting cancellation.
+      std::fill_n(coefficients, p, NA_REAL);
+      use_rolling_fit = false;
+    }
+    if(use_rolling_fit){
+      if(do_compute_sigmas || covariance){
+        const double sigma_squared = worker->get_ss() / (positive_count - p);
+        sigma = std::sqrt(sigma_squared);
+        if(covariance)
+          worker->set_covariance(covariance, sigma_squared);
+      }
+      if(do_compute_R_sqs)
+        r_squared = worker->r_squared(intercept);
+    } else {
+      // lm.wfit uses dqrls on just the positive-weight rows.
+      int rows = positive_count, cols = p, responses = 1;
+      rank = 0;
+      arma::mat qr(rows, cols);
+      arma::vec response(rows), residuals(rows), fitted(rows), window_weights(rows);
+      arma::vec beta(cols), effects(rows), qraux(cols), work(2 * cols);
+      std::vector<int> pivot(cols);
+      std::iota(pivot.begin(), pivot.end(), 0);
+      for(std::size_t i = start, j = 0; i < end; ++i){
+        if(weighted && w[i] == 0.)
+          continue;
+        const double scale = weighted ? sqrt_weights[i] : 1.;
+        qr.row(j) = scale * X.row(i);
+        window_weights[j] = weighted ? w[i] : 1.;
+        fitted[j] = Y[i] - (has_offset ? offsets[i] : 0.);
+        response[j] = weighted ? weighted_y[i] : fitted[j];
+        ++j;
+      }
+      residuals = response;
+      if(rows && cols){
+        if(!qr.is_finite() || !response.is_finite())
+          Rcpp::stop("The design and response used for fitting must be finite.");
+        double tolerance = 1e-7;
+        F77_CALL(dqrls)(qr.memptr(), &rows, &cols, response.memptr(), &responses,
+                        &tolerance, beta.memptr(), residuals.memptr(), effects.memptr(),
+                        &rank, pivot.data(), qraux.memptr(), work.memptr());
+        for(int j = 0; j < rank; ++j)
+          coefficients[pivot[j]] = beta[j];
+      }
+      const double rss = arma::dot(residuals, residuals);
+      const double variance = rss / (rows - rank);
+      sigma = std::sqrt(variance);
+      r_squared = 0.;
+      if(do_compute_R_sqs && rank > static_cast<int>(intercept)){
+        fitted -= residuals / arma::sqrt(window_weights);
+        // summary.lm subtracts the offset from fitted values on the response scale.
+        if(has_offset)
+          for(std::size_t i = start, j = 0; i < end; ++i)
+            if(!weighted || w[i] > 0.){
+              fitted[j] = (fitted[j] + offsets[i]) - offsets[i];
+              ++j;
+            }
+        if(intercept)
+          fitted -= arma::accu(window_weights % fitted / arma::accu(window_weights));
+        const double mss = arma::dot(window_weights, arma::square(fitted));
+        r_squared = mss / (mss + rss);
+      }
+      if(covariance && rank > 0){
+        arma::mat inverse = qr.submat(0, 0, rank - 1, rank - 1);
+        const int info = invert_crossproduct(inverse.memptr(), rank);
+        if(info != 0)
+          throw std::runtime_error("'dpotri' failed with code " + std::to_string(info));
+        for(int col = 0; col < rank; ++col)
+          for(int row = 0; row <= col; ++row){
+            const auto i = pivot[row], j = pivot[col];
+            covariance[i + j * p] = covariance[j + i * p] = variance * inverse(row, col);
+          }
+      }
     }
 
-    /* compute other values if requested */
-    if(compute_residual_norm){
-      const double ss_reg = worker->get_ss();
-
-      if(do_compute_sigmas or do_compute_vcov){
-        const double sigma_squared = sample_size == p ? R_NaN :
-          ss_reg / (sample_size - p);
-        if(do_compute_sigmas){
-          const double new_sigma = std::sqrt(sigma_squared);
-          for(std::size_t k = this_grp_start; k < idxs.end(); ++k)
-            sigmas[k] = new_sigma;
-        }
-
-        if(do_compute_vcov and p > 0){
-          double *first_slice = covariances.begin() + this_grp_start * covariance_size;
-          worker->set_covariance(first_slice, sigma_squared);
-          for(std::size_t k = this_grp_start + 1; k < idxs.end(); ++k)
-            std::copy_n(first_slice, covariance_size,
-                        covariances.begin() + k * covariance_size);
-        }
+    for(std::size_t k = this_grp_start; k < end; ++k){
+      ranks[k] = rank;
+      residual_df[k] = positive_count - rank;
+      if(k != this_grp_start){
+        std::copy_n(coefficients, p, out.begin() + k * p);
+        if(covariance)
+          std::copy_n(covariance, covariance_size, covariances.begin() + k * covariance_size);
       }
-
-      if(do_compute_R_sqs){
-        const double new_R_sqs = (ss_tot  - ss_reg) / ss_tot;
-        for(unsigned int k = this_grp_start; k < idxs.end(); ++k)
-          R_sqs[k] = new_R_sqs;
-      }
+      if(do_compute_sigmas)
+        sigmas[k] = sigma;
+      if(do_compute_R_sqs)
+        R_sqs[k] = r_squared;
     }
 
-    if(do_1_step_forecasts and idxs.end() < n){
+    if(do_1_step_forecasts && end < n && (positive_count > 0 || p == 0)){
       unsigned int next_i = idxs.end();
       int next_grp = grp[next_i];
-      for(; next_i < n and grp[next_i] == next_grp; ++next_i)
-        one_step_forecasts[next_i] = worker->predict(next_i);
+      for(; next_i < n and grp[next_i] == next_grp; ++next_i){
+        double prediction = 0.;
+        for(std::size_t col = 0; col < p; ++col)
+          if(!R_IsNA(coefficients[col]))
+            prediction += coefficients[col] * X(next_i, col);
+        one_step_forecasts[next_i] = prediction;
+      }
     }
   }
 
@@ -534,6 +652,8 @@ Rcpp::List roll_cpp(
   if(do_compute_vcov)
     out_list["vcov"] = std::move(covariances);
 
+  out_list["rank"] = ranks;
+  out_list["df.residual"] = residual_df;
   return out_list;
 }
 
