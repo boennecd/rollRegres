@@ -479,6 +479,8 @@ Rcpp::List roll_cpp(
   const bool need_residual_norm = has_offset || do_compute_sigmas ||
     do_compute_R_sqs || do_compute_vcov;
 
+  // Intercept-only fits return zero for R-squared without centering.
+  const bool check_offset = has_offset && do_compute_R_sqs && !(intercept && p == 1);
   // Bound the offset norm using two consecutive blocks. Discard the
   // older maximum once all its rows have left the window.
   std::size_t block_end = 0;
@@ -513,7 +515,7 @@ Rcpp::List roll_cpp(
     if(!do_warn and sample_size < too_low)
       do_warn = true;
 
-    if(has_offset && do_compute_R_sqs){
+    if(check_offset){
       if(start >= block_end){
         previous_max = current_max;
         current_max = 0.;
@@ -550,7 +552,7 @@ Rcpp::List roll_cpp(
     if(use_factor && has_offset){
       // Nearly dependent columns can magnify small errors in updated slopes.
       use_factor = worker->has_full_rank(1e-3);
-      if(use_factor && do_compute_R_sqs){
+      if(use_factor && check_offset){
         // summary.lm adds the offset back, then subtracts it before
         // centering. Use its calculation if rounding in either operation
         // can exceed 64 machine epsilons relative to response variation.
@@ -594,9 +596,11 @@ Rcpp::List roll_cpp(
           continue;
         const double scale = weighted ? sqrt_weights[i] : 1.;
         qr.row(j) = scale * X.row(i);
-        window_weights[j] = weighted ? w[i] : 1.;
-        fitted[j] = Y[i] - (has_offset ? offsets[i] : 0.);
         response[j] = fit_y[i];
+        if(do_compute_R_sqs){
+          window_weights[j] = weighted ? w[i] : 1.;
+          fitted[j] = weighted ? Y[i] - (has_offset ? offsets[i] : 0.) : fit_y[i];
+        }
         ++j;
       }
       residuals = response;

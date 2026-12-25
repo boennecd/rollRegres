@@ -42,3 +42,12 @@ test_that(desc = "an almost exact offset fit preserves a small intercept", code 
   }, FUN.VALUE = 0)
   expect_lt(object = max(errors), expected = 1e-11)
 })
+
+test_that(desc = "an intercept alone has zero R-squared with a large offset", code = {
+  i <- seq_len(length.out = 12L)
+  off <- rep(x = 1000, times = 12L)
+  fit <- roll_regres.fit(x = matrix(data = 1, nrow = 12L, ncol = 1L),
+                         y = off + sin(x = i), width = 8L, offset = off,
+                         do_compute = "r.squareds")
+  expect_equal(object = fit$r.squareds[8:12], expected = rep(x = 0, times = 5L))
+})
