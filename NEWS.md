@@ -1,37 +1,51 @@
-# rollRegres 0.1.7
+# rollRegres 0.2.0
 
-* Use `predict()` for predictions from all fitted windows or select one window per row.
-* Supply `offset` in either fit interface. Request `"rank"` and `"df.residual"`
-  in `do_compute` for row-aligned window statistics.
-* Use `weights` in either fit interface to fit weighted least squares.
-  Weighted fits follow `stats::lm()` for coefficients, residual standard
-  deviations, R-squared, covariance, and standard errors. Forecasts use the
-  original predictor values.
-* Zero-weight observations keep their window positions and count toward
-  `min_obs`. Only positive-weight observations contribute to a weighted fit.
-* Fits honor formula offsets and use uncentered R-squared for models without
-  an intercept. Singular windows return aliased coefficients and the next
-  window can recover full rank.
-* Grouped forecasts use the preceding observed group's fit across gaps in
-  group IDs.
-* Rolling and expanding fits store the QR factor by rows to speed up updates
-  for wide models. Rolling fits rebuild it after a sharp drop in a diagonal
-  entry or when removing a high-leverage observation makes a downdate
-  unreliable. When back substitution detects severe cancellation, the
-  fitter recomputes that window even if only coefficients are requested.
-* For nearly constant responses, the fitter checks whether rounding in
-  the mean can affect small slopes even when you request only coefficients.
+## Fitting models
 
-# rollRegres 0.1.6
+* Use `weights` in `roll_regres()` or `roll_regres.fit()` to fit weighted
+  least squares models. Rows with zero weight keep their window positions
+  and count toward `min_obs`. Only rows with positive weights contribute
+  to the fit.
+* Both functions accept an `offset` argument. The formula interface adds
+  this offset to any offsets in the formula.
+* For short or singular windows, the fitter now returns the coefficients
+  it can estimate and `NA` for aliased coefficients. Rolling windows must
+  still meet `min_obs`. By default, this is twice the number of design
+  matrix columns. Subsequent windows can recover full rank.
+* Models without an intercept now use uncentered R-squared, as in
+  `stats::lm()`. For a plain design matrix, put a column of ones first
+  if the model has an intercept.
 
-* Use `do_compute = "vcov"` to compute coefficient covariance matrices for
-  rolling and expanding windows. Use `vcov(fit)` to get the covariance array
-  or `vcov(fit, se = TRUE)` to get the standard errors.
-* Use `coef(fit)` to get the coefficient matrix from either fit interface.
-* When the residual norm drops sharply, the fitter recomputes the QR
-  decomposition to reduce roundoff from a large residual leaving the window.
+## Results and predictions
 
-# rollRegres 0.1.5
+* Both functions now return a list of class `roll_regres`. Use
+  `coef(object = fit)` or `fit$coefs` to get the coefficient matrix.
+  If you saved a fit from an earlier version, refit the model to use
+  the new methods.
+* Use `predict(object = fit, newdata = data)` to get predictions from
+  all fitted windows. Supply `window` to select one window per row.
+  Use row numbers for ungrouped fits and group IDs for grouped fits.
+* Include `"vcov"` in `do_compute` to compute coefficient covariance
+  matrices. Use `vcov(object = fit)` to get the array or
+  `vcov(object = fit, se = TRUE)` to get standard errors.
+* Include `"rank"` and `"df.residual"` in `do_compute` to get the model
+  rank and residual degrees of freedom for each window.
+* One-step forecasts now use the preceding observed group's fit even
+  when there are gaps in the group IDs.
+
+## Performance and numerical accuracy
+
+* The fitter stores the triangular QR factor by row to speed up updates
+  for wide models. It scales the inputs to each Givens rotation before
+  computing the new diagonal.
+* The fitter rebuilds the QR factor when a diagonal entry or the residual
+  norm drops sharply, or when removing a high-leverage observation makes
+  the update unreliable. It also recomputes a fit after severe cancellation
+  in back substitution.
+* For nearly constant responses, the fitter checks for loss of precision
+  in small slopes even when you request only coefficients.
+
+# rollRegres 0.1.5 (submitted to CRAN)
 
 * The package includes the R BLAS header directly. This fixes compilation on
   versions of R that no longer include it through the LINPACK header.
