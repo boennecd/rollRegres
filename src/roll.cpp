@@ -323,13 +323,39 @@ public:
       }
   }
 
+  bool small_residual(const bool need_residual_norm) const {
+    constexpr double tolerance = 1e-6;
+    if(!need_residual_norm){
+      // With an intercept z[0] is the scaled mean. Refit when it dwarfs
+      // both the slopes' contributions and the residual norm.
+      const double cutoff = tolerance * std::abs(z[0]);
+      return p > 1 && ss_sqrt < cutoff &&
+        std::all_of(z.get() + 1, z.get() + p, [cutoff](double value){
+          return std::abs(value) < cutoff;
+        });
+    }
+
+    // Keep the squared residual normal. Below the upper bound, overflow
+    // of the fitted sum of squares implies that we need a refit.
+    const double lower = std::sqrt(std::numeric_limits<double>::min());
+    const double upper = tolerance * std::sqrt(std::numeric_limits<double>::max());
+    if(ss_sqrt >= lower && ss_sqrt < upper)
+      return get_ss() < tolerance * tolerance * fitted_sum_squares(false);
+
+    // Squaring both norms could give 0 < 0 or Inf < Inf. Accumulate
+    // the fitted norm with scaling and compare the norms directly.
+    double fitted = 0.;
+    for(int j = 0; j < p; ++j)
+      fitted = std::hypot(fitted, z[j]);
+    return fitted > 0. && ss_sqrt / fitted < tolerance;
+  }
+
   void recover_factor(const std::size_t start, const std::size_t end,
                       const bool need_residual_norm, const int rows) {
     // A large decrease can amplify roundoff in the sum of squares, even
     // when the downdate succeeds. Roundoff can also dominate a small
     // residual norm across successive fits.
     constexpr double norm_drop_factor = 64.;
-    constexpr double relative_cutoff_squared = 1e-12;
     // A shrinking predictor can leave roundoff in both the diagonal
     // and its column norm. Their ratio alone cannot detect lost rank.
     for(int j = 0; j < p; ++j){
@@ -341,7 +367,7 @@ public:
       diagonal_scale[j] = std::max(diagonal_scale[j], diagonal);
     }
     if(ss_sqrt < ss_sqrt_scale / norm_drop_factor ||
-       (need_residual_norm && get_ss() < relative_cutoff_squared * fitted_sum_squares(false)))
+       small_residual(need_residual_norm))
       factor_window(start, end, rows);
   }
 
