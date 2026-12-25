@@ -392,8 +392,7 @@ the specified value.
 ```{r band-slope}
 slope <- confint(object = fit, parm = "x", simultaneous = FALSE)
 set.seed(seed = 411)
-slope_band <- confint(object = fit, parm = "x", simultaneous = TRUE,
-                      nsim = 1999L)
+slope_band <- confint(object = fit, parm = "x", simultaneous = TRUE)
 misses <- function(interval, value) {
   outside <- interval[, "lower"] > value | interval[, "upper"] < value
   rownames(x = interval)[outside]
@@ -413,8 +412,7 @@ false rejection across both tests together.
 ```{r band-contrast}
 delta <- c(x = 1, z = -1)
 difference <- confint(object = fit, contrast = delta, simultaneous = FALSE)
-difference_band <- confint(object = fit, contrast = delta,
-                           simultaneous = TRUE, nsim = 1999L)
+difference_band <- confint(object = fit, contrast = delta, simultaneous = TRUE)
 misses(interval = difference, value = 0)
 misses(interval = difference_band, value = 0)
 ```
@@ -463,24 +461,25 @@ particular series.
 ## How often does the whole path cover the truth?
 
 For a separate simulation, we kept the predictors fixed and generated
-20,000 independent response series. We refitted every series. We used
-39,999 separate calibration draws for each band. With the same design
-and window boundaries, the critical value can be reused across refits.
+20,000 independent response series. We refitted every series and reused
+the two critical values above because the design and window boundaries
+stayed fixed. Each band used the default of 49,999 calibration draws.
 The table reports the percentage of series that passed each coverage
 check at the nominal 95% level.
 
 | Target | Pointwise at last endpoint | Pointwise at all 121 endpoints | Simultaneous at all 121 endpoints |
 |:--|--:|--:|--:|
 | Slope of `x` | 94.79% | 45.17% | 94.63% |
-| Slope of `x` minus slope of `z` | 94.97% | 45.09% | 95.00% |
+| Slope of `x` minus slope of `z` | 94.97% | 45.09% | 94.89% |
 
 Pointwise coverage was close to 95% at the last endpoint. The chance
 of covering the entire path with those same intervals was much lower.
 Both simultaneous bands gave close to 95% coverage across all endpoints.
 Near 95%, the Monte Carlo standard error from the 20,000 validation
-series alone is about 0.15 percentage points. The simulated critical
-values also vary. Run `Rscript --vanilla benchmark/coverage.R` from the
-source repository with the package installed to repeat the experiment.
+series alone is about 0.15 percentage points. Repeating the calibration
+with different seeds adds about 0.10 percentage points of standard
+deviation in coverage. Run `Rscript --vanilla benchmark/coverage.R` from
+the source repository with the package installed to repeat the experiment.
 
 The calibration assumes independent Gaussian errors conditional on the
 design. It reuses each simulated observation wherever windows overlap and

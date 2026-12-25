@@ -3,6 +3,8 @@
 * Use `confint()` for a coefficient or a fixed linear combination. Set
   `simultaneous = TRUE` to cover all selected endpoints in one band.
   Fit with `do_compute = "sigmas"` or supply a known common `sigma`.
+  Simultaneous bands over multiple endpoints use 49,999 simulations by
+  default.
 * Use `joint_vcov()` with a common error standard deviation to compute
   covariance across full-rank windows. Use `joint_block()` to select two
   endpoints. Expanding fits only store one block per endpoint.

@@ -13,12 +13,12 @@ fit <- roll_regres.fit(x = design, y = mu + rnorm(n = n), width = width,
 ids <- width:n
 # The critical values depend on the design, weights and window boundaries.
 # Draw calibration errors separately from the validation responses.
-nsim <- 39999L
+nsim <- formals(fun = getS3method(f = "confint", class = "roll_regres"))$nsim
 set.seed(seed = 411)
 calibrate <- function(simultaneous) {
-  slope <- confint(object = fit, parm = "x", simultaneous = simultaneous, nsim = nsim)
+  slope <- confint(object = fit, parm = "x", simultaneous = simultaneous)
   difference <- confint(object = fit, contrast = c(x = 1, z = -1),
-                        simultaneous = simultaneous, nsim = nsim)
+                        simultaneous = simultaneous)
   cbind(slope = attr(x = slope, which = "critical"),
         difference = attr(x = difference, which = "critical"))
 }
@@ -48,8 +48,15 @@ covered <- replicate(n = trials, expr = {
 rates <- apply(X = covered, MARGIN = 1:2, FUN = mean)
 print(x = band[1L, ])
 print(x = rates)
+# For a continuous distribution F of maxima, F of the kth order statistic
+# has a Beta(k, nsim + 1 - k) distribution. Its variance measures how
+# coverage varies across calibration runs with the design held fixed.
+k <- ceiling(x = 0.95 * (nsim + 1))
+prob <- k / (nsim + 1)
+calibration_sd <- sqrt(x = prob * (1 - prob) / (nsim + 2))
+print(x = c(nsim = nsim, coverage_sd_percentage_points = 100 * calibration_sd))
 # Include calibration uncertainty as well as validation uncertainty.
-tolerance <- 4 * sqrt(x = 0.95 * 0.05 * (1 / trials + 1 / (nsim + 1)))
+tolerance <- 4 * sqrt(x = 0.95 * 0.05 / trials + calibration_sd^2)
 stopifnot(all(abs(x = rates[, "last"] - 0.95) < tolerance),
           all(abs(x = rates[, "simultaneous_path"] - 0.95) < tolerance),
           all(rates[, "pointwise_path"] < 0.95 - tolerance))

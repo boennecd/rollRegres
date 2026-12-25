@@ -99,3 +99,20 @@ test_that(desc = "repeated column names require positional selection", code = {
   expect_identical(object = confint(object = fit, parm = "b"),
                    expected = confint(object = fit, contrast = c(b = 1)))
 })
+
+test_that(desc = "the default band uses 49999 draws only for multiple endpoints", code = {
+  fit <- roll_regres.fit(x = cbind(one = 1, trend = 1:8), y = sin(x = 1:8),
+                         width = 6L, do_compute = "sigmas")
+  set.seed(seed = 812)
+  default <- confint(object = fit, parm = "trend", simultaneous = TRUE)
+  set.seed(seed = 812)
+  explicit <- confint(object = fit, parm = "trend", simultaneous = TRUE,
+                      nsim = 49999L)
+  expect_identical(object = default, expected = explicit)
+
+  before <- .Random.seed
+  point <- confint(object = fit, parm = "trend")
+  single <- confint(object = fit, parm = "trend", windows = 8L, simultaneous = TRUE)
+  expect_identical(object = .Random.seed, expected = before)
+  expect_equal(object = single[1L, ], expected = point[3L, ])
+})

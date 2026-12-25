@@ -19,6 +19,9 @@
 #' the residual standard deviation of each window. For this default,
 #' fit with \code{do_compute = "sigmas"}.
 #' @param nsim Number of simulated error series for a simultaneous band.
+#' The default of 49,999 gives a Monte Carlo standard deviation of about
+#' 0.10 percentage points in coverage at the 95\% level. Increasing
+#' \code{nsim} reduces simulation variability and increases runtime.
 #' Set the random seed before the call for reproducible results.
 #'
 #' @details Assume independent Gaussian errors conditional on the design.
@@ -50,12 +53,12 @@
 #' confint(object = fit, parm = "wt")
 #' set.seed(seed = 42)
 #' confint(object = fit, contrast = c(wt = 1, hp = 10),
-#'         simultaneous = TRUE, nsim = 999L)
+#'         simultaneous = TRUE)
 #' @importFrom stats confint
 #' @export
 confint.roll_regres <- function(object, parm, level = 0.95, ..., contrast = NULL,
                                 simultaneous = FALSE, windows = NULL,
-                                sigma = NULL, nsim = 9999L) {
+                                sigma = NULL, nsim = 49999L) {
   if (...length()) stop("Unused arguments in confint().")
   checkmate::assert_number(x = level, finite = TRUE)
   if (level <= 0 || level >= 1) stop("Supply a level strictly between 0 and 1.")
