@@ -14,8 +14,13 @@
   window can recover full rank.
 * Grouped forecasts use the preceding observed group's fit across gaps in
   group IDs.
-* Rolling fits rebuild the QR factorization when removing a high-leverage
-  observation makes the downdate unreliable.
+* Rolling and expanding fits store the QR factor by rows to speed up updates
+  for wide models. Rolling fits rebuild it after a sharp drop in a diagonal
+  entry or when removing a high-leverage observation makes a downdate
+  unreliable. When back substitution detects severe cancellation, the
+  fitter recomputes that window even if only coefficients are requested.
+* For nearly constant responses, the fitter checks whether rounding in
+  the mean can affect small slopes even when you request only coefficients.
 
 # rollRegres 0.1.6
 

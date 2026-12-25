@@ -264,10 +264,13 @@ test_that(desc = "rolling and expanding fits handle a dominant first observation
     for(rolling in c(TRUE, FALSE)){
       fit <- roll_regres.fit(x = x, y = y, width = 4L, do_downdates = rolling,
                              do_compute = c("sigmas", "vcov", "r.squareds", "1_step_forecasts"))
+      basic <- roll_regres.fit(x = x, y = y, width = 4L, do_downdates = rolling)
       for(end in 4:7){
         rows <- if(rolling) (end - 3L):end else seq_len(length.out = end)
         reference <- lm(formula = y ~ x, data = data.frame(y = y[rows], x = x[rows, 2L]))
         info <- suppressWarnings(expr = summary(object = reference))
+        expect_equal(object = unname(obj = basic$coefs[end, ]),
+                     expected = unname(obj = coef(object = reference)))
         expect_equal(object = unname(obj = fit$coefs[end, ]),
                      expected = unname(obj = coef(object = reference)))
         expect_equal(object = fit$r.squareds[end], expected = info$r.squared)
