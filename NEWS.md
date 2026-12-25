@@ -1,5 +1,8 @@
 # rollRegres 0.1.7
 
+* Use `predict()` for predictions from all fitted windows or select one window per row.
+* Supply `offset` in either fit interface. Request `"rank"` and `"df.residual"`
+  in `do_compute` for row-aligned window statistics.
 * Use `weights` in either fit interface to fit weighted least squares.
   Weighted fits follow `stats::lm()` for coefficients, residual standard
   deviations, R-squared, covariance, and standard errors. Forecasts use the
@@ -11,8 +14,13 @@
   window can recover full rank.
 * Grouped forecasts use the preceding observed group's fit across gaps in
   group IDs.
-* Rolling fits rebuild the QR factorization when removing a high-leverage
-  observation makes the downdate unreliable.
+* Rolling and expanding fits store the QR factor by rows to speed up updates
+  for wide models. Rolling fits rebuild it after a sharp drop in a diagonal
+  entry or when removing a high-leverage observation makes a downdate
+  unreliable. When back substitution detects severe cancellation, the
+  fitter recomputes that window even if only coefficients are requested.
+* For nearly constant responses, the fitter checks whether rounding in
+  the mean can affect small slopes even when you request only coefficients.
 
 # rollRegres 0.1.6
 
