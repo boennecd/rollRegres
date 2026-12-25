@@ -42,6 +42,7 @@ File names below refer to `tests/testthat/` unless a path starts with
 | Gradual growth or decay of a single predictor, width 96 | Rolling | Growth causes cancellation in joint blocks. Decay amplifies errors in transformed responses even with condition number one. | Check lag 95 for `exp(0.3 * i)` and its reciprocal in `test_joint.R`. |
 | Overlap, gaps, tied group IDs or skipped rank-deficient fits | Rolling | Joint block orientation and zeros outside the overlap. | Compare padded influence matrices in `test_joint.R`. |
 | Nested full-rank windows | Expanding | Each cross-block equals the later covariance at the same scale. | Check against independent unit perturbations in `test_joint.R`. |
+| Overlap with unequal and zero weights | Both | Check the simultaneous critical value for known and estimated scales. Reuse each row's error across windows. | Refit shared noise with `lm.fit()` in `test_confint.R`. Run `benchmark/coverage.R` for whole-path coverage over 120 rolling updates. |
 
 For joint covariance, fix one common error scale. A fresh QR fit to the
 weighted design gives the map from independent unit errors to coefficients.

@@ -39,11 +39,23 @@
 #' joint_block(object = v, i = 8, j = 10)
 #' @export
 joint_vcov <- function(object, sigma, windows = NULL) {
+  checkmate::assert_number(x = sigma, finite = TRUE, lower = 0)
+  design <- .joint_design(object = object, windows = windows)
+  first <- if (design$rolling) {
+    findInterval(x = design$starts - 1L, vec = design$ends) + 1L
+  } else seq_along(along.with = design$ends)
+  blocks <- joint_cpp(x = design$x, starts = design$starts, ends = design$ends,
+                      rolling = design$rolling, sigma = sigma)
+  structure(.Data = list(windows = design$windows, blocks = blocks, first = first,
+                         rolling = design$rolling, coefficients = colnames(x = design$x)),
+            class = "roll_joint")
+}
+
+.joint_design <- function(object, windows) {
   meta <- attr(x = object, which = "windows", exact = TRUE)
   info <- attr(x = object, which = "prediction", exact = TRUE)
   if (!inherits(x = object, what = "roll_regres") || is.null(meta))
     stop("Supply a roll_regres fit with window information. Refit older models.")
-  checkmate::assert_number(x = sigma, finite = TRUE, lower = 0)
   p <- ncol(x = info$x)
   if (!p) stop("The model has no coefficients.")
   full <- meta$full
@@ -61,22 +73,19 @@ joint_vcov <- function(object, sigma, windows = NULL) {
   if (meta$rolling) {
     starts <- findInterval(x = as.double(x = windows) - meta$width,
                            vec = meta$groups) + 1L
-    first <- findInterval(x = starts - 1L, vec = ends) + 1L
   } else {
     starts <- rep.int(x = 1L, times = length(x = ends))
-    first <- seq_along(along.with = ends)
   }
   x <- info$x
+  positive <- rep.int(x = TRUE, times = nrow(x = x))
   if (!is.null(meta$weights)) {
     w <- as.double(x = meta$weights)
-    x[w == 0, ] <- 0
+    positive <- w > 0
+    x[!positive, ] <- 0
     x <- x * sqrt(x = w)
   }
-  blocks <- joint_cpp(x = x, starts = starts, ends = ends, rolling = meta$rolling,
-                      sigma = sigma)
-  structure(.Data = list(windows = windows, blocks = blocks, first = first,
-                         rolling = meta$rolling, coefficients = colnames(x = x)),
-            class = "roll_joint")
+  list(x = x, windows = windows, starts = starts, ends = ends,
+       positive = positive, rolling = meta$rolling)
 }
 
 #' @rdname joint_vcov
