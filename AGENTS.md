@@ -8,6 +8,9 @@ every window. Document each numerical fallback and test the case it protects.
 Match the results from `stats::lm()` on each window of the fitted design
 matrix. Match each requested result, including coefficients,
 standard errors, covariance, residual variance, R-squared, and forecasts.
+Apply the same checks for rank and numerical drift with and without
+offsets. Compare offset fits with fits on the adjusted response. Check
+forecasts on the original response scale.
 Build the formula design matrix once so coefficient columns have the same
 meaning across all windows.
 

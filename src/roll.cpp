@@ -242,20 +242,46 @@ public:
     ss_sqrt_scale = ss_sqrt;
   }
 
-  bool has_full_rank(double tolerance) const {
-    // Test the diagonal against the original column norm, as in lm's QR.
+  // A small diagonal relative to the original column can indicate lost
+  // rank. Compare slopes separately after projecting out the intercept.
+  // A large predictor mean alone must not force a fresh solve every time.
+  enum class condition { usable, dependent_slopes, uncertain_rank };
+
+  condition check_rank(bool intercept) const {
+    constexpr double rank_tolerance = 1e-6, slope_tolerance = 1e-4;
+    condition result = condition::usable;
     for(int col = 0; col < p; ++col){
       const double diagonal = std::abs(R[static_cast<std::size_t>(col) * p + col]);
-      // Only gather a strided column near the cutoff or for unusual scales.
-      if(std::isfinite(diagonal) && diagonal > 2. * tolerance * norm_bounds[col])
+      if(std::isfinite(diagonal) && diagonal > 2. * slope_tolerance * norm_bounds[col])
+        continue;
+      for(int i = 0; i <= col; ++i)
+        work[i] = R[static_cast<std::size_t>(i) * p + col];
+      arma::vec column(work.get(), col + 1, false);
+      const double norm = arma::norm(column, 2);
+      if(!(diagonal > rank_tolerance * norm))
+        return condition::uncertain_rank;
+      if(col > static_cast<int>(intercept) && diagonal <= slope_tolerance * norm){
+        // With an intercept Q's first column spans sqrt(weights).
+        if(!intercept || diagonal <= slope_tolerance * arma::norm(column.tail(col), 2))
+          result = condition::dependent_slopes;
+      }
+    }
+    return result;
+  }
+
+  bool needs_refresh() const {
+    constexpr double tolerance = 1e-3;
+    for(int col = 1; col < p; ++col){
+      const double diagonal = std::abs(R[static_cast<std::size_t>(col) * p + col]);
+      if(diagonal > 2. * tolerance * norm_bounds[col])
         continue;
       for(int i = 0; i <= col; ++i)
         work[i] = R[static_cast<std::size_t>(i) * p + col];
       const arma::vec column(work.get(), col + 1, false);
-      if(!(diagonal > tolerance * arma::norm(column, 2)))
-        return false;
+      if(diagonal <= tolerance * arma::norm(column, 2))
+        return true;
     }
-    return true;
+    return false;
   }
 
   void update
@@ -323,18 +349,10 @@ public:
       }
   }
 
-  bool small_residual(const bool need_residual_norm) const {
+  bool small_residual() const {
+    // A large slope can obscure a small intercept, even if the caller
+    // only requests coefficients. Use the same rule for all responses.
     constexpr double tolerance = 1e-6;
-    if(!need_residual_norm){
-      // With an intercept z[0] is the scaled mean. Refit when it dwarfs
-      // both the slopes' contributions and the residual norm.
-      const double cutoff = tolerance * std::abs(z[0]);
-      return p > 1 && ss_sqrt < cutoff &&
-        std::all_of(z.get() + 1, z.get() + p, [cutoff](double value){
-          return std::abs(value) < cutoff;
-        });
-    }
-
     // Keep the squared residual normal. Below the upper bound, overflow
     // of the fitted sum of squares implies that we need a refit.
     const double lower = std::sqrt(std::numeric_limits<double>::min());
@@ -351,7 +369,7 @@ public:
   }
 
   void recover_factor(const std::size_t start, const std::size_t end,
-                      const bool need_residual_norm, const int rows) {
+                      const int rows, bool check_residual) {
     // A large decrease can amplify roundoff in the sum of squares, even
     // when the downdate succeeds. Roundoff can also dominate a small
     // residual norm across successive fits.
@@ -367,7 +385,7 @@ public:
       diagonal_scale[j] = std::max(diagonal_scale[j], diagonal);
     }
     if(ss_sqrt < ss_sqrt_scale / norm_drop_factor ||
-       small_residual(need_residual_norm))
+       (check_residual && small_residual()))
       factor_window(start, end, rows);
   }
 
@@ -474,13 +492,11 @@ Rcpp::List roll_cpp(
 
   std::unique_ptr<roll_cpp_worker> worker;
   bool use_rolling_fit = false;
-  // In near-exact offset fits a large slope can obscure a small intercept,
-  // even when the caller requests coefficients alone.
-  const bool need_residual_norm = has_offset || do_compute_sigmas ||
-    do_compute_R_sqs || do_compute_vcov;
-
-  constexpr double offset_tolerance = 1e-4;
-  std::size_t last_offset_check = 0;
+  // With only one coefficient, a small residual cannot hide another
+  // coefficient. Its accuracy still matters for variance and R-squared.
+  const bool check_residual = p > 1 || do_compute_sigmas || do_compute_vcov ||
+    (do_compute_R_sqs && !intercept);
+  std::size_t last_check = 0;
 
   // Intercept-only fits return zero for R-squared without centering.
   const bool check_offset = has_offset && do_compute_R_sqs && !(intercept && p == 1);
@@ -530,6 +546,7 @@ Rcpp::List roll_cpp(
       }
     }
 
+    bool use_factor = false;
     if(positive_count > p && p > 0){
       if(!worker){
         if(has_offset && !weighted &&
@@ -537,13 +554,11 @@ Rcpp::List roll_cpp(
           Rcpp::stop("The design and response used for fitting must be finite.");
         worker.reset(new roll_cpp_worker(X, fit_y, sqrt_weights, fit_end));
       }
-      // Near the offset cutoff, repeated downdates can accumulate slope
-      // error. Check the previous factor after eight window lengths of rows
-      // have left. Include factors below the fresh-solve cutoff because
-      // later windows can return to the update path.
-      if(has_offset && start - last_offset_check >= 8 * sample_size){
-        last_offset_check = start;
-        if(use_rolling_fit && !worker->has_full_rank(10 * offset_tolerance))
+      // Downdates can accumulate drift in a poorly conditioned factor.
+      // Check it after two window lengths of observations have left.
+      if(start - last_check >= 2 * sample_size){
+        last_check = start;
+        if(use_rolling_fit && worker->needs_refresh())
           use_rolling_fit = false;
       }
       if(!use_rolling_fit)
@@ -553,27 +568,26 @@ Rcpp::List roll_cpp(
         if(old_start < start && !worker->downdate(old_start, start)){
           worker->factor_window(start, end, positive_count);
         } else
-          worker->recover_factor(start, end, need_residual_norm, positive_count);
+          worker->recover_factor(start, end, positive_count, check_residual);
       }
-      use_rolling_fit = worker->has_full_rank(1e-6);
+      const auto status = worker->check_rank(intercept);
+      // A fresh solve for nearly dependent slopes need not discard the
+      // factor. A later window can have better separated predictors.
+      use_rolling_fit = status != roll_cpp_worker::condition::uncertain_rank;
+      use_factor = status == roll_cpp_worker::condition::usable;
     } else
       use_rolling_fit = false;
 
-    // We can keep updating the factor even if this window needs a fresh solve.
-    bool use_factor = use_rolling_fit;
-    if(use_factor && has_offset){
-      // A small diagonal relative to its column norm can amplify slope errors.
-      // This cutoff selects a fresh solve. It does not determine the fitted rank.
-      use_factor = worker->has_full_rank(offset_tolerance);
-      if(use_factor && check_offset){
-        // summary.lm adds the offset back, then subtracts it before
-        // centering. Use its calculation if rounding in either operation
-        // can exceed 64 machine epsilons relative to response variation.
-        const double total = worker->fitted_sum_squares(intercept) + worker->get_ss();
-        const double bound = std::max(previous_max, current_max) * std::sqrt(positive_count);
-        use_factor = std::isfinite(total) &&
-          std::max(bound, std::sqrt(worker->fitted_sum_squares(false))) <= 64. * std::sqrt(total);
-      }
+    if(use_factor && check_offset && std::max(previous_max, current_max) > 0.){
+      // summary.lm adds the offset back, then subtracts it before
+      // centering. Use its calculation if rounding in either operation
+      // can be significant relative to the response variation. Allow
+      // moderate means and offsets. 2048 * epsilon is about 4.5e-13,
+      // below the 1e-11 accuracy target for R-squared.
+      const double total = worker->fitted_sum_squares(intercept) + worker->get_ss();
+      const double bound = std::max(previous_max, current_max) * std::sqrt(positive_count);
+      use_factor = std::isfinite(total) &&
+        std::max(bound, std::sqrt(worker->fitted_sum_squares(false))) <= 2048. * std::sqrt(total);
     }
 
     double *coefficients = out.begin() + this_grp_start * p;
