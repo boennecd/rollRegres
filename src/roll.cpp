@@ -315,11 +315,13 @@ public:
       const double norm = arma::norm(column, 2);
       if(!(diagonal > rank_tolerance * norm))
         return condition::uncertain_rank;
-      // Centering only changes the first row of R. Check the original
-      // column against lm's 1e-7 rank cutoff with a 1% safety margin.
-      if(origin[col] != 0.){
+      // lm compares the length left after projection with the original
+      // column norm at 1e-7. Allow a 1% margin. If twice the norm bound
+      // rules out rank loss, skip restoring the first row and measuring again.
+      constexpr double raw_cutoff = 1.01e-7;
+      if(origin[col] != 0. && !(diagonal > 2. * raw_cutoff * norm_bounds[col])){
         column[0] += R[0] * origin[col];
-        if(!(diagonal > 1.01e-7 * arma::norm(column, 2)))
+        if(!(diagonal > raw_cutoff * arma::norm(column, 2)))
           result = condition::fresh_solve;
       }
       if(col > static_cast<int>(intercept) && diagonal <= slope_tolerance * norm){

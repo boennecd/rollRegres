@@ -97,6 +97,21 @@ test_that(desc = "centering preserves rank decisions on original timestamps", co
   }
 })
 
+test_that(desc = "a centered predictor can lose and recover rank within one fit", code = {
+  # Only the middle window falls below lm's original-scale rank cutoff.
+  spread <- rep(x = c(8, 0.5, 8), each = 8L)
+  x <- cbind(1, 1e7 + spread * rep(x = c(-1, 1), times = 12L))
+  y <- cos(x = seq_len(length.out = 24L))
+  fit <- roll_regres.fit(x = x, y = y, width = 8L, do_compute = "rank")
+  reference <- vapply(X = 8:24, FUN = function(end) {
+    rows <- (end - 7L):end
+    stats::lm.fit(x = x[rows, ], y = y[rows])$rank
+  }, FUN.VALUE = integer(length = 1L))
+  expect_identical(object = reference[c(1L, 9L, 17L)], expected = c(2L, 1L, 2L))
+  expect_identical(object = fit$rank[8:24], expected = reference)
+  expect_identical(object = is.na(x = fit$coefs[8:24, 2L]), expected = reference == 1L)
+})
+
 test_that(desc = "offset rounding in R-squared preserves the centered fit", code = {
   i <- seq_len(length.out = 300L)
   x <- cbind(1, 1735689600 + 60 * i)
