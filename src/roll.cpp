@@ -165,6 +165,8 @@ class roll_cpp_worker {
   std::vector<int> shifted;
   const arma::vec &Y, &response;
   const double *offset;
+  double level = 0.;
+  arma::vec local_y;
   const arma::rowvec &sqrt_weights;
   const int n, p;
   arma::vec norm_bounds, diagonal_scale;
@@ -262,44 +264,56 @@ public:
           return false;
         X_T(j, i) = delta * scale;
       }
+    return level == 0. || shift_response(start, end);
+  }
+
+  // Keep the response in the same coordinates for the entire life of
+  // the factor. Restoring a large level in Q'y before the next rotation
+  // would reintroduce cancellation in small slopes and residuals.
+  double adjusted(std::size_t i) const {
+    return response[i] - (offset ? offset[i] : 0.);
+  }
+
+  bool shift_response(std::size_t start, std::size_t end) {
+    for(std::size_t i = start; i < end; ++i){
+      const double scale = sqrt_weights.empty() ? 1. : sqrt_weights[i];
+      if(scale == 0.){
+        local_y[i] = 0.;
+        continue;
+      }
+      const double delta = adjusted(i) - level;
+      if(std::abs(delta) > 0.5 * std::abs(level))
+        return false;
+      local_y[i] = scale * delta;
+    }
     return true;
   }
 
-  // For a large response level, applying Householder reflections to
-  // sqrt(w) * y can lose small residuals. Remove a common value before
-  // weighting. Only the intercept coordinate of Q'y needs it back.
-  double shift_response(std::size_t start, std::size_t end, arma::vec &qty) const {
-    const auto adjusted = [&](std::size_t i){
-      return response[i] - (offset ? offset[i] : 0.);
-    };
-    double level = 0.;
-    std::size_t j = 0;
-    for(std::size_t i = start; i < end; ++i){
-      if(!sqrt_weights.empty() && sqrt_weights[i] == 0.)
-        continue;
-      const double value = adjusted(i);
-      if(j++ == 0)
-        level = value;
-      if(level == 0. || std::abs(value - level) > 0.5 * std::abs(level))
-        return 0.;
-    }
-    j = 0;
-    for(std::size_t i = start; i < end; ++i){
-      const double scale = sqrt_weights.empty() ? 1. : sqrt_weights[i];
-      if(scale > 0.)
-        qty[j++] = (adjusted(i) - level) * scale;
-    }
-    return level;
+  const arma::vec &active_response() const {
+    return level == 0. ? Y : local_y;
   }
 
   void factor_window(const std::size_t start, const std::size_t end, const int rows) {
     check_start_end(start, end);
     const int window_rows = end - start;
+    level = 0.;
+    if(centered()){
+      std::size_t first = start;
+      while(!sqrt_weights.empty() && sqrt_weights[first] == 0.)
+        ++first;
+      level = adjusted(first);
+      if(level != 0.){
+        local_y.set_size(n);
+        if(!shift_response(start, end))
+          level = 0.;
+      }
+    }
+    const auto &active = active_response();
     arma::mat qr;
     arma::vec qty;
     if(rows == window_rows){
       qr = X_T.cols(start, end - 1).t();
-      qty = Y.subvec(start, end - 1);
+      qty = active.subvec(start, end - 1);
     } else {
       // Match lm.wfit's row selection before applying the Householder reflections.
       arma::uvec positive_rows(rows);
@@ -308,10 +322,9 @@ public:
         if(sqrt_weights[i] > 0.)
           positive_rows[j++] = i;
       qr = X_T.cols(positive_rows).t();
-      qty = Y.elem(positive_rows);
+      qty = active.elem(positive_rows);
     }
     if(p > 0){
-      const double level = centered() ? shift_response(start, end, qty) : 0.;
       factor_first_window(qr.memptr(), rows, p, qty.memptr(), c.get());
       for(int j = 0; j < p; ++j){
         for(int i = 0; i <= j; ++i)
@@ -319,8 +332,6 @@ public:
         diagonal_scale[j] = std::abs(qr(j, j));
       }
       std::copy_n(qty.memptr(), p, z.get());
-      if(level != 0.)
-        z[0] += R[0] * level;
     }
     ss_sqrt = rows > p ? arma::norm(qty.tail(rows - p), 2) : 0.;
     ss_sqrt_scale = ss_sqrt;
@@ -381,7 +392,7 @@ public:
   {
     check_start_end(start, end);
 
-    update_rows(R.get(), p, X_T.colptr(start), Y.memptr() + start, end - start,
+    update_rows(R.get(), p, X_T.colptr(start), active_response().memptr() + start, end - start,
                 z.get(), ss_sqrt, c.get(), s.get(), work.get());
     ss_sqrt_scale = std::max(ss_sqrt_scale, ss_sqrt);
   }
@@ -391,7 +402,7 @@ public:
   {
     check_start_end(start, end);
 
-    return downdate_rows(R.get(), p, X_T.colptr(start), Y.memptr() + start,
+    return downdate_rows(R.get(), p, X_T.colptr(start), active_response().memptr() + start,
                          end - start, z.get(), ss_sqrt, c.get(), s.get(), work.get());
   }
 
@@ -409,7 +420,7 @@ public:
       }
       // A drop of half the significant digits can expose differences
       // between fused operations and lm's BLAS rounding. Refit this window.
-      if(std::abs(value) < cutoff * peak)
+      if((i != 0 || !centered()) && std::abs(value) < cutoff * peak)
         return false;
       out[i] = value / row[i];
     }
@@ -417,23 +428,19 @@ public:
   }
 
   bool restore_intercept(double *out) const {
-    double peak = std::abs(out[0]);
-    for(int j : shifted){
-      const double term = origin[j] * out[j];
-      peak = std::max(peak, std::abs(term));
-      out[0] -= term;
-    }
-    // Use a fresh solve only for severe cancellation in the intercept.
-    // recover_factor already rebuilds the centered QR for tiny residuals.
-    return std::isfinite(out[0]) &&
-      std::abs(out[0]) >= std::sqrt(std::numeric_limits<double>::epsilon()) * peak;
+    // A small original intercept is not evidence that a raw fit would
+    // be better. The centered factor has already passed the rank checks.
+    out[0] += level;
+    for(int j : shifted)
+      out[0] -= origin[j] * out[j];
+    return std::isfinite(out[0]);
   }
 
   double predict(std::size_t i, const double *coef, double local_intercept) const {
     double value = local_intercept;
     for(int j = 1; j < p; ++j)
       value += (X(i, j) - origin[j]) * coef[j];
-    return value;
+    return value + level;
   }
 
   // summary.lm adds the offset to fitted values and then subtracts it.
@@ -452,6 +459,9 @@ public:
       const double value = predict(i, coef, local_intercept);
       fitted[i - start] = (value + offsets[i]) - offsets[i];
     }
+    // Subtract a fitted value first so a constant response has exactly
+    // zero variation, including when some observations have zero weight.
+    fitted -= fitted[w.index_max()];
     fitted -= arma::accu(w % fitted / arma::accu(w));
     const double mss = arma::dot(w, arma::square(fitted));
     return mss / (mss + get_ss());
@@ -535,6 +545,12 @@ public:
     // With an intercept, Q's first column spans sqrt(weights). Its
     // coordinate accounts for the weighted mean of the fitted values.
     return dot(z.get() + first, z.get() + first, p - first);
+  }
+
+  double fitted_norm() const {
+    if(level == 0.)
+      return std::sqrt(fitted_sum_squares(false));
+    return std::hypot(z[0] + R[0] * level, std::sqrt(fitted_sum_squares(true)));
   }
 
   double r_squared(const bool intercept) const {
@@ -734,7 +750,7 @@ Rcpp::List roll_cpp(
       const double total = worker->fitted_sum_squares(intercept) + worker->get_ss();
       const double bound = std::max(previous_max, current_max) * std::sqrt(positive_count);
       const bool safe = std::isfinite(total) &&
-        std::max(bound, std::sqrt(worker->fitted_sum_squares(false))) <= 2048. * std::sqrt(total);
+        std::max(bound, worker->fitted_norm()) <= 2048. * std::sqrt(total);
       round_fitted = !safe && worker->centered();
       use_factor = safe || round_fitted;
     }

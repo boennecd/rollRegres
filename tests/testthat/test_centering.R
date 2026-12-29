@@ -168,10 +168,34 @@ test_that(desc = "weighted timestamp fits retain a small original intercept", co
   # The weighted noise has zero sum and zero time cross product in each
   # block. Its values and those of the trend are binary fractions.
   noise <- 2^-20 * rep(x = c(1, -1, -1, 1), times = 80L) / w
-  fit <- roll_regres.fit(x = cbind(1, time), y = 8 + time / 64 + noise,
+  fit <- roll_regres.fit(x = cbind(1, time), y = 0.125 + time / 64 + noise,
                          weights = w, width = 256L, do_compute = "sigmas")
   ends <- seq.int(from = 256L, to = 320L, by = 4L)
-  expect_lt(object = max(abs(x = fit$coefs[ends, 1L] - 8)), expected = 1e-6)
+  expect_lt(object = max(abs(x = fit$coefs[ends, 1L] - 0.125)), expected = 1e-6)
   sigma <- sqrt(x = sum(w[1:256] * noise[1:256]^2) / 254)
   expect_lt(object = max(abs(x = fit$sigmas[ends] / sigma - 1)), expected = 1e-5)
+})
+
+test_that(desc = "updates keep the response level out of timestamp slopes", code = {
+  i <- seq_len(length.out = 300L)
+  time <- 1735689600 + 60 * i
+  level <- 108752
+  y <- level + rep(x = c(2, 1, 2, 0), length.out = length(x = i))
+  fit <- roll_regres.fit(x = cbind(1, time), y = y, width = 20L,
+                         do_compute = c("sigmas", "1_step_forecasts"))
+  ends <- 20:299
+  slopes <- 2.5 * c(-5, 1, -1, 5)[1L + ends %% 4L] / (665 * 60)
+  intercept <- level + 1.25 - (time[ends] - 570) * slopes
+  expect_lt(object = max(abs(x = fit$coefs[ends, 1L] - intercept)), expected = 1e-5)
+  expect_lt(object = max(abs(x = fit$coefs[ends, 2L] - slopes)), expected = 1e-14)
+  expect_lt(object = max(abs(x = fit$one_step_forecasts[ends + 1L] -
+                         (level + 1.25 + 630 * slopes))), expected = 1e-9)
+})
+
+test_that(desc = "a constant adjusted response has undefined centered R-squared", code = {
+  i <- seq_len(length.out = 40L)
+  off <- rep(x = 1e5, times = 40L)
+  fit <- roll_regres.fit(x = cbind(1, 1735689600 + 60 * i), y = off + 1,
+                         offset = off, width = 20L, do_compute = "r.squareds")
+  expect_true(object = all(is.na(x = fit$r.squareds[20:40])))
 })
