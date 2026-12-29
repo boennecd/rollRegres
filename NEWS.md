@@ -35,6 +35,12 @@
 
 ## Performance and numerical accuracy
 
+* Rolling and expanding fits subtract offsets from the response once and
+  reuse the QR factor across windows. The fitter uses a fresh fit when
+  nearly dependent slopes or rounding in R-squared can affect accuracy.
+* Rolling models use the same checks for numerical drift with and without
+  offsets. A large predictor mean alone no longer forces a fresh fit when
+  the QR factor still has sufficient rank.
 * The fitter stores the triangular QR factor by row to speed up updates
   for wide models. It scales the inputs to each Givens rotation before
   computing the new diagonal.
