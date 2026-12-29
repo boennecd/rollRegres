@@ -41,6 +41,10 @@
 * Rolling models use the same checks for numerical drift with and without
   offsets. A large predictor mean alone no longer forces a fresh fit when
   the QR factor still has sufficient rank.
+* For models with an intercept, the fitter can subtract a fixed value
+  from predictors such as timestamps. This improves accuracy and avoids
+  repeated fits on short windows. Coefficients and covariance matrices
+  refer to the original predictors.
 * The fitter stores the triangular QR factor by row to speed up updates
   for wide models. It scales the inputs to each Givens rotation before
   computing the new diagonal.
