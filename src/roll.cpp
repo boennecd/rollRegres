@@ -163,7 +163,35 @@ class roll_cpp_worker {
   const arma::vec &Y;
   const arma::rowvec &sqrt_weights;
   const int n, p;
-  arma::vec norm_bounds, diagonal_scale;
+  arma::vec norm_bounds, diagonal_scale, origin, centered_y;
+  bool centered = false;
+  double level = 0.;
+
+  // These shifts are fixed at construction, including across QR rebuilds.
+  // A distant global mean can erase differences in a single window.
+  // Shift only values close to a common level. The midpoint minimizes
+  // the largest absolute deviation, regardless of the window weights.
+  template<class Value>
+  double midpoint(Value value, bool allow_constant) const {
+    double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+    for(int i = 0; i < n; ++i){
+      if(!sqrt_weights.empty() && sqrt_weights[i] == 0.)
+        continue;
+      const double v = value(i);
+      lo = std::min(lo, v);
+      hi = std::max(hi, v);
+      if(lo <= 0. && hi >= 0.)
+        return 0.;
+    }
+    if(!allow_constant && lo == hi)
+      return 0.;
+    // A heuristic for large common levels. Each value must lie within
+    // 2% of the midpoint, so subtracting it is exact in binary arithmetic.
+    const double mid = lo / 2 + hi / 2;
+    return hi - lo < 0.04 * std::abs(mid) ? mid : 0.;
+  }
+
+  const arma::vec &response() const { return level == 0. ? Y : centered_y; }
 
   dptr
     /* upper triangular R stored by rows */
@@ -191,10 +219,35 @@ class roll_cpp_worker {
 public:
   roll_cpp_worker(const arma::mat &X, const arma::vec &Y,
                   const arma::rowvec &sqrt_weights,
-                  std::size_t fit_end)
+                  std::size_t fit_end, bool intercept,
+                  const arma::vec &raw_y, const Rcpp::NumericVector &offsets)
     : X_T(X.head_rows(fit_end).t()), Y(Y), sqrt_weights(sqrt_weights), n(fit_end),
-      p(X.n_cols), diagonal_scale(p)
+      p(X.n_cols), diagonal_scale(p), origin(p, arma::fill::zeros)
   {
+    // Fix the coordinates before weighting. Every update and downdate
+    // then reads the same preprocessed row.
+    if(intercept){
+      for(int j = 1; j < p; ++j){
+        origin[j] = midpoint([&](int i){ return X(i, j); }, false);
+        if(origin[j] != 0.){
+          X_T.row(j) -= origin[j];
+          centered = true;
+        }
+      }
+    }
+    // A large response mean can contaminate a tiny slope, which is
+    // amplified when we restore the original intercept.
+    if(centered){
+      auto adjusted = [&](int i){ return raw_y[i] - (offsets.size() ? offsets[i] : 0.); };
+      level = midpoint(adjusted, true);
+      if(level != 0.){
+        centered_y.set_size(n);
+        for(int i = 0; i < n; ++i){
+          const double scale = sqrt_weights.empty() ? 1. : sqrt_weights[i];
+          centered_y[i] = scale == 0. ? 0. : scale * (adjusted(i) - level);
+        }
+      }
+    }
     if(p > 0 && !sqrt_weights.empty()){
       for(std::size_t i = 0; i < fit_end; ++i){
         if(sqrt_weights[i] == 0.)
@@ -207,8 +260,10 @@ public:
       if(!X_T.is_finite())
         Rcpp::stop("The weighted design must be finite.");
     }
-    // Bound every window's column norms once, after weighting.
+    // Bound column norms on the original scale for the rank and drift checks.
     norm_bounds = std::sqrt(n) * arma::max(arma::abs(X_T), 1);
+    if(centered)
+      norm_bounds += norm_bounds[0] * arma::abs(origin);
   }
 
   void factor_window(const std::size_t start, const std::size_t end, const int rows) {
@@ -218,7 +273,7 @@ public:
     arma::vec qty;
     if(rows == window_rows){
       qr = X_T.cols(start, end - 1).t();
-      qty = Y.subvec(start, end - 1);
+      qty = response().subvec(start, end - 1);
     } else {
       // Match lm.wfit's row selection before applying the Householder reflections.
       arma::uvec positive_rows(rows);
@@ -227,7 +282,7 @@ public:
         if(sqrt_weights[i] > 0.)
           positive_rows[j++] = i;
       qr = X_T.cols(positive_rows).t();
-      qty = Y.elem(positive_rows);
+      qty = response().elem(positive_rows);
     }
     if(p > 0){
       factor_first_window(qr.memptr(), rows, p, qty.memptr(), c.get());
@@ -245,7 +300,7 @@ public:
   // A small diagonal relative to the original column can indicate lost
   // rank. Compare slopes separately after projecting out the intercept.
   // A large predictor mean alone must not force a fresh solve every time.
-  enum class condition { usable, dependent_slopes, uncertain_rank };
+  enum class condition { usable, fresh_solve, uncertain_rank };
 
   condition check_rank(bool intercept) const {
     constexpr double rank_tolerance = 1e-6, slope_tolerance = 1e-4;
@@ -260,10 +315,17 @@ public:
       const double norm = arma::norm(column, 2);
       if(!(diagonal > rank_tolerance * norm))
         return condition::uncertain_rank;
+      // Centering only changes the first row of R. Check the original
+      // column against lm's 1e-7 rank cutoff with a 1% safety margin.
+      if(origin[col] != 0.){
+        column[0] += R[0] * origin[col];
+        if(!(diagonal > 1.01e-7 * arma::norm(column, 2)))
+          result = condition::fresh_solve;
+      }
       if(col > static_cast<int>(intercept) && diagonal <= slope_tolerance * norm){
         // With an intercept Q's first column spans sqrt(weights).
         if(!intercept || diagonal <= slope_tolerance * arma::norm(column.tail(col), 2))
-          result = condition::dependent_slopes;
+          result = condition::fresh_solve;
       }
     }
     return result;
@@ -277,6 +339,7 @@ public:
         continue;
       for(int i = 0; i <= col; ++i)
         work[i] = R[static_cast<std::size_t>(i) * p + col];
+      work[0] += R[0] * origin[col];
       const arma::vec column(work.get(), col + 1, false);
       if(diagonal <= tolerance * arma::norm(column, 2))
         return true;
@@ -289,7 +352,7 @@ public:
   {
     check_start_end(start, end);
 
-    update_rows(R.get(), p, X_T.colptr(start), Y.memptr() + start, end - start,
+    update_rows(R.get(), p, X_T.colptr(start), response().memptr() + start, end - start,
                 z.get(), ss_sqrt, c.get(), s.get(), work.get());
     ss_sqrt_scale = std::max(ss_sqrt_scale, ss_sqrt);
   }
@@ -299,11 +362,11 @@ public:
   {
     check_start_end(start, end);
 
-    return downdate_rows(R.get(), p, X_T.colptr(start), Y.memptr() + start,
+    return downdate_rows(R.get(), p, X_T.colptr(start), response().memptr() + start,
                          end - start, z.get(), ss_sqrt, c.get(), s.get(), work.get());
   }
 
-  bool set_coef(double *out) const {
+  bool set_coef(double *out, double &local_intercept) const {
     const double cutoff = std::sqrt(std::numeric_limits<double>::epsilon());
     // Use DQRSL's descending subtraction order with contiguous rows.
     for(int i = p - 1; i >= 0; --i){
@@ -316,12 +379,48 @@ public:
         peak = std::max(peak, std::abs(value));
       }
       // A drop of half the significant digits can expose differences
-      // between fused operations and lm's BLAS rounding. Refit this window.
-      if(std::abs(value) < cutoff * peak)
+      // between fused operations and lm's BLAS rounding. A small
+      // intercept at the new origin alone is harmless.
+      if((i != 0 || !centered) && std::abs(value) < cutoff * peak)
         return false;
       out[i] = value / row[i];
     }
+    if(centered){
+      local_intercept = out[0];
+      out[0] += level - dot(origin.memptr() + 1, out + 1, p - 1);
+      return std::isfinite(out[0]);
+    }
     return true;
+  }
+
+  bool is_centered() const { return centered; }
+
+  double predict(const arma::mat &X, std::size_t i, const double *coef,
+                 double local_intercept) const {
+    for(int j = 1; j < p; ++j)
+      local_intercept += (X(i, j) - origin[j]) * coef[j];
+    return level + local_intercept;
+  }
+
+  // summary.lm adds the offset and then subtracts it. When this can
+  // change R-squared, reproduce the rounding using the same coefficients.
+  double rounded_r_squared(const arma::mat &X, std::size_t start, std::size_t end,
+                           std::size_t rows, const double *coef, double local_intercept,
+                           const Rcpp::NumericVector &offsets,
+                           const Rcpp::NumericVector &weights) const {
+    arma::vec fitted(rows), w(rows);
+    for(std::size_t i = start, j = 0; i < end; ++i){
+      if(!sqrt_weights.empty() && weights[i] == 0.)
+        continue;
+      w[j] = sqrt_weights.empty() ? 1. : weights[i];
+      const double value = predict(X, i, coef, local_intercept);
+      fitted[j++] = (value + offsets[i]) - offsets[i];
+    }
+    // A constant response should have exactly zero centered variation.
+    fitted -= fitted[w.index_max()];
+    fitted -= arma::accu(w % fitted / arma::accu(w));
+    const double mss = arma::dot(w, arma::square(fitted));
+    return mss / (mss + get_ss());
   }
 
   void set_covariance(double *out, const double sigma_squared) const {
@@ -336,6 +435,10 @@ public:
     for(std::size_t col = 0; col < static_cast<std::size_t>(p); ++col)
       for(std::size_t row = 0; row <= col; ++row)
         out[row + col * p] = R[row * p + col];
+    // Restore R on the original scale before inverting R'R.
+    if(centered)
+      for(int j = 1; j < p; ++j)
+        out[static_cast<std::size_t>(j) * p] += R[0] * origin[j];
     const int info = invert_crossproduct(out, p);
     if(info != 0)
       throw std::runtime_error("'dpotri' failed with code " + std::to_string(info));
@@ -398,6 +501,12 @@ public:
     // With an intercept, Q's first column spans sqrt(weights). Its
     // coordinate accounts for the weighted mean of the fitted values.
     return dot(z.get() + first, z.get() + first, p - first);
+  }
+
+  double fitted_norm() const {
+    if(level == 0.)
+      return std::sqrt(fitted_sum_squares(false));
+    return std::hypot(z[0] + R[0] * level, std::sqrt(fitted_sum_squares(true)));
   }
 
   double r_squared(const bool intercept) const {
@@ -552,7 +661,7 @@ Rcpp::List roll_cpp(
         if(has_offset && !weighted &&
            (!fit_y.is_finite() || !X.head_rows(fit_end).is_finite()))
           Rcpp::stop("The design and response used for fitting must be finite.");
-        worker.reset(new roll_cpp_worker(X, fit_y, sqrt_weights, fit_end));
+        worker.reset(new roll_cpp_worker(X, fit_y, sqrt_weights, fit_end, intercept, Y, offsets));
       }
       // Downdates can accumulate drift in a poorly conditioned factor.
       // Check it after two window lengths of observations have left.
@@ -571,13 +680,14 @@ Rcpp::List roll_cpp(
           worker->recover_factor(start, end, positive_count, check_residual);
       }
       const auto status = worker->check_rank(intercept);
-      // A fresh solve for nearly dependent slopes need not discard the
-      // factor. A later window can have better separated predictors.
+      // A fresh solve for original-scale rank or nearly dependent
+      // slopes can leave a usable factor for the next window.
       use_rolling_fit = status != roll_cpp_worker::condition::uncertain_rank;
       use_factor = status == roll_cpp_worker::condition::usable;
     } else
       use_rolling_fit = false;
 
+    bool round_fitted = false;
     if(use_factor && check_offset && std::max(previous_max, current_max) > 0.){
       // summary.lm adds the offset back, then subtracts it before
       // centering. Use its calculation if rounding in either operation
@@ -586,8 +696,10 @@ Rcpp::List roll_cpp(
       // below the 1e-11 accuracy target for R-squared.
       const double total = worker->fitted_sum_squares(intercept) + worker->get_ss();
       const double bound = std::max(previous_max, current_max) * std::sqrt(positive_count);
-      use_factor = std::isfinite(total) &&
-        std::max(bound, std::sqrt(worker->fitted_sum_squares(false))) <= 2048. * std::sqrt(total);
+      const bool safe = std::isfinite(total) &&
+        std::max(bound, worker->fitted_norm()) <= 2048. * std::sqrt(total);
+      round_fitted = !safe && worker->is_centered();
+      use_factor = safe || round_fitted;
     }
 
     double *coefficients = out.begin() + this_grp_start * p;
@@ -595,7 +707,8 @@ Rcpp::List roll_cpp(
       covariances.begin() + this_grp_start * covariance_size : nullptr;
     double sigma = NA_REAL, r_squared = NA_REAL;
     int rank = p;
-    if(use_factor && !worker->set_coef(coefficients)){
+    double local_intercept = 0.;
+    if(use_factor && !worker->set_coef(coefficients, local_intercept)){
       // The solve may have written some entries before detecting cancellation.
       std::fill_n(coefficients, p, NA_REAL);
       use_factor = use_rolling_fit = false;
@@ -608,7 +721,10 @@ Rcpp::List roll_cpp(
           worker->set_covariance(covariance, sigma_squared);
       }
       if(do_compute_R_sqs)
-        r_squared = worker->r_squared(intercept);
+        r_squared = round_fitted ?
+          worker->rounded_r_squared(X, start, end, positive_count, coefficients,
+                                    local_intercept, offsets, w) :
+          worker->r_squared(intercept);
     } else {
       // lm.wfit uses dqrls on just the positive-weight rows.
       int rows = positive_count, cols = p, responses = 1;
@@ -690,6 +806,15 @@ Rcpp::List roll_cpp(
       unsigned int next_i = idxs.end();
       int next_grp = grp[next_i];
       for(; next_i < n and grp[next_i] == next_grp; ++next_i){
+        if(use_factor && worker->is_centered()){
+          // A forecast-only row can be outside the range used for
+          // fitting. Fall back to the original coordinates on overflow.
+          const double value = worker->predict(X, next_i, coefficients, local_intercept);
+          if(std::isfinite(value)){
+            one_step_forecasts[next_i] = value;
+            continue;
+          }
+        }
         double prediction = 0.;
         for(std::size_t col = 0; col < p; ++col)
           if(!R_IsNA(coefficients[col]))

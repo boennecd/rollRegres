@@ -18,6 +18,9 @@ meaning across all windows.
 
 Compare new rolling model behavior with a fresh `stats::lm()` fit on each
 complete window. Use the same weights and offsets in each reference fit.
+For large time indices, also check slopes, forecasts and covariance against
+an independent calculation in local coordinates. Compare rank on the
+original design. A fresh fit can also lose accuracy on large timestamps.
 Treat R-squared as undefined when its denominator is zero.
 R-squared can differ from `stats::lm()` when roundoff dominates that denominator.
 Use `stats::lm.fit()` as a reference for low-level unweighted fits. When
