@@ -2,12 +2,14 @@
 # Default: 48 cases against the revision before offset optimization.
 # Expanding offset fits on that revision can take several minutes each.
 # Set ROLLREGRES_BASE to compare with another local Git revision.
+# For timestamps, set ROLLREGRES_BASE to the parent PR and add --trend.
 # Add --small to test 1 through 8, 12 and 16 columns. Requires Git, R's
 # package build tools, the package dependencies and microbenchmark.
 # Add --drotg to compare HEAD with the BLAS version of #26.
 # Both builds use the active compiler flags. Only committed changes are timed.
 flags <- commandArgs(trailingOnly = TRUE)
-stopifnot(all(flags %in% c("--small", "--drotg")))
+stopifnot(all(flags %in% c("--small", "--drotg", "--trend")),
+          !("--trend" %in% flags && "--small" %in% flags))
 Sys.setenv(OMP_NUM_THREADS = 1, OPENBLAS_NUM_THREADS = 1,
            MKL_NUM_THREADS = 1, VECLIB_MAXIMUM_THREADS = 1, BLIS_NUM_THREADS = 1)
 base <- Sys.getenv(x = "ROLLREGRES_BASE",
@@ -47,6 +49,8 @@ measure_revision <- function(lib, case_flags) {
 
 original <- install_revision(sha = base)
 candidate <- install_revision(sha = head_sha)
+if ("--trend" %in% flags)
+  cat("Minute timestamps. Errors use local-minute references and scale large coefficient and covariance entries by their magnitude.\n")
 cat("After 256 initial rows, 5,000 rows enter each fit.\n")
 cat("5,000 rows leave rolling windows. None leave expanding windows.\n")
 cat("Median milliseconds per fit. Speedup > 1 favors the candidate.\n")
@@ -61,7 +65,8 @@ for (case_flags in c(cases, lapply(X = cases, FUN = c, "--offset"))) {
   print(x = data.frame(before[keys], base_n = before$calls, candidate_n = after$calls,
                        base_ms = before$median_ms,
                        candidate_ms = after$median_ms,
-                       speedup = before$median_ms / after$median_ms),
+                       speedup = before$median_ms / after$median_ms,
+                       base_error = before$max_error, candidate_error = after$max_error),
         digits = 4, row.names = FALSE)
 }
 print(x = sessionInfo())

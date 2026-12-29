@@ -1,6 +1,7 @@
 # Run from the package root with an installed revision, for example
 # R_LIBS=/path/to/library Rscript --vanilla benchmark/rolling.R
 # Add --weighted for unequal weights, --offset for offsets, or both.
+# Add --trend to replace the first slope with minute-by-minute timestamps.
 # Add --expanding to update without removing rows.
 # Add --small to check the crossover for narrow designs.
 # Use one BLAS thread. The largest covariance array needs about 401 MiB.
@@ -25,6 +26,9 @@ outputs <- list(coefficients = character(),
 set.seed(seed = 471)
 x <- matrix(data = rnorm(n = n * 100L), nrow = n)
 x[, 1L] <- 1
+trend <- "--trend" %in% args
+if (trend)
+  x[, 2L] <- 1735689600 + 60 * (seq_len(length.out = n) - 1L)
 colnames(x) <- paste0("x", seq_len(length.out = ncol(x = x)))
 y <- rnorm(n = n)
 offset <- if (with_offset) rnorm(n = n) else NULL
@@ -40,36 +44,65 @@ measure <- function(p, mode) {
   start <- microbenchmark::get_nanotime()
   fit <- run()
   first_ms <- (microbenchmark::get_nanotime() - start) / 1e6
+  max_error <- 0
   # Check all five weight alignments and two later windows before timing.
   for (end in width + c(0:4, updates %/% 2L, updates)) {
     rows <- if (downdates) (end - width + 1L):end else seq_len(length.out = end)
+    local <- design[rows, , drop = FALSE]
+    if (trend) {
+      # A fresh fit on raw timestamps can lose accuracy too. Compare in
+      # local minutes, then map coefficients and covariance back to seconds.
+      origin <- local[1L, 2L]
+      local[, 2L] <- (local[, 2L] - origin) / 60
+    }
     ref <- if (weighted) {
-      stats::lm.wfit(x = design[rows, , drop = FALSE], y = y[rows], w = weights[rows],
+      stats::lm.wfit(x = local, y = y[rows], w = weights[rows],
                      offset = offset[rows])
     } else {
-      stats::lm.fit(x = design[rows, , drop = FALSE], y = y[rows], offset = offset[rows])
+      stats::lm.fit(x = local, y = y[rows], offset = offset[rows])
     }
-    stopifnot(ref$rank == p,
-              max(abs(x = fit$coefs[end, ] - ref$coefficients)) < 1e-10)
+    stopifnot(ref$rank == p)
+    beta <- ref$coefficients
+    if (trend) {
+      beta[2L] <- beta[2L] / 60
+      beta[1L] <- beta[1L] - origin * beta[2L]
+    }
+    # Report the largest sampled error, scaled for large entries. Keep
+    # the original absolute checks for the ordinary benchmark.
+    error <- function(actual, expected) {
+      scale <- if (trend) pmax(1, abs(x = expected)) else 1
+      max(abs(x = actual - expected) / scale)
+    }
+    max_error <- max(max_error, error(actual = fit$coefs[end, ], expected = beta))
     if (mode == "all") {
       w <- if (weighted) weights[rows] else rep(x = 1, times = length(x = rows))
       rss <- sum(w * ref$residuals^2)
       variance <- rss / ref$df.residual
       covariance <- chol2inv(x = ref$qr$qr, size = p) * variance
+      if (trend) {
+        map <- diag(x = p)
+        map[1L, 2L] <- -origin / 60
+        map[2L, 2L] <- 1 / 60
+        covariance <- map %*% covariance %*% t(x = map)
+      }
       adjusted <- if (with_offset) y[rows] - offset[rows] else y[rows]
       centered <- adjusted - weighted.mean(x = adjusted, w = w)
       r2 <- 1 - rss / sum(w * centered^2)
-      stopifnot(fit$rank[end] == p, fit$df.residual[end] == ref$df.residual,
-                abs(x = fit$sigmas[end] - sqrt(x = variance)) < 1e-10,
-                abs(x = fit$r.squareds[end] - r2) < 1e-10,
-                max(abs(x = fit$vcov[, , end] - covariance)) < 1e-10)
+      stopifnot(fit$rank[end] == p, fit$df.residual[end] == ref$df.residual)
+      max_error <- max(max_error, abs(x = fit$sigmas[end] - sqrt(x = variance)),
+                       abs(x = fit$r.squareds[end] - r2),
+                       error(actual = fit$vcov[, , end], expected = covariance))
       if (end < n) {
-        forecast <- sum(design[end + 1L, ] * ref$coefficients)
+        next_row <- design[end + 1L, ]
+        if (trend) next_row[2L] <- (next_row[2L] - origin) / 60
+        forecast <- sum(next_row * ref$coefficients)
         if (with_offset) forecast <- forecast + offset[end + 1L]
-        stopifnot(abs(x = fit$one_step_forecasts[end + 1L] - forecast) < 1e-10)
+        max_error <- max(max_error, abs(x = fit$one_step_forecasts[end + 1L] - forecast))
       }
     }
   }
+  stopifnot(is.finite(x = max_error))
+  if (!trend) stopifnot(max_error < 1e-10)
   rm(fit)
   # Earlier versions refit every offset window. A single expanding
   # fit can take minutes. Keep that measurement and label its sample size.
@@ -85,7 +118,7 @@ measure <- function(p, mode) {
     })
   }
   data.frame(columns = p, output = mode, downdates = downdates,
-             weighted = weighted, offset = with_offset, calls = length(x = times) * batch,
+             weighted = weighted, offset = with_offset, max_error = max_error, calls = length(x = times) * batch,
              q25_ms = quantile(x = times, probs = 0.25, names = FALSE),
              median_ms = median(x = times),
              q75_ms = quantile(x = times, probs = 0.75, names = FALSE))
